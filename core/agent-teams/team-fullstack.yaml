@@ -1,0 +1,19 @@
+# <!-- Powered by AIgile Proof™ Core -->
+bundle:
+  name: Team Fullstack
+  icon: 🚀
+  description: Full-stack development team with orchestrator, developer, QA, architect, and UX experts. Perfect for complete feature development cycles.
+agents:
+  - aigile-proof-orchestrator
+  - dev
+  - qa
+  - architect
+  - ux-expert
+  - ui-expert
+  - automation-tester
+  - devops
+  - workflow-creator
+workflows:
+  # Fullstack workflows
+  # - enterprise-feature-delivery.yaml
+  # - test-automation.yaml

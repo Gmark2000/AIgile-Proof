@@ -1,0 +1,24 @@
+{
+  "name": "aigile-proof",
+  "description": "AIgile Proof for GitHub Copilot — specialist agents, per-role skills and end-to-end delivery workflows.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Mark Gozner",
+    "url": "https://github.com/Gmark2000"
+  },
+  "homepage": "https://github.com/Gmark2000/AIgile-Proof",
+  "repository": "https://github.com/Gmark2000/AIgile-Proof",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agile",
+    "agents",
+    "scrum",
+    "workflow",
+    "qa",
+    "architecture",
+    "product"
+  ],
+  "category": "productivity",
+  "agents": "agents/",
+  "skills": "skills/"
+}

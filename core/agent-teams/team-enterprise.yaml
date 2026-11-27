@@ -1,0 +1,19 @@
+# <!-- Powered by AIgile Proof™ Core -->
+bundle:
+  name: Team Enterprise
+  icon: 🏢
+  description: Enterprise-focused team specializing in Jira/Confluence workflows, SonarQube quality gates, and GitHub/GitLab integration. Optimized for corporate development environments.
+agents:
+  - aigile-proof-orchestrator
+  - po
+  - dev
+  - qa
+  - architect
+  - pm
+  - devops
+  - security
+workflows:
+  # Enterprise integration workflows
+  # - enterprise-feature-delivery.yaml
+  # - hotspot-remediation.yaml
+  # - architecture-review.yaml

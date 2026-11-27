@@ -1,0 +1,35 @@
+# Node/IDE
+node_modules/
+.DS_Store
+.vscode/
+.idea/
+.env
+.env.*
+
+# Build/Artifacts
+build/
+dist/
+.ai/
+flattened-codebase.xml
+
+# npm packaging artifacts
+*.tgz
+npm-debug.log*
+.npm/
+
+# Local scratch/test dirs used when verifying the installer
+.tmp-*/
+
+# Installer output generated into this repo when dogfooding.
+# Source of truth lives in core/ — regenerate with `node tools/cli.js install`.
+.claude/
+CLAUDE.md
+
+# plugin/ and .claude-plugin/ are ALSO generated (by `aigile-proof bundle`) but are the
+# published Claude Code plugin — they must stay tracked for
+# `/plugin marketplace add Gmark2000/AIgile-Proof` to work.
+
+# NOTE: .aigile-proof-core/, .github/agents/ and .github/prompts/ are
+# also installer output but are still tracked from earlier commits. Ignoring them here
+# would have no effect until they are untracked (`git rm -r --cached <path>`).
+.aigile-proof-manifest.json

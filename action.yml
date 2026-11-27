@@ -1,0 +1,191 @@
+name: AIgile Proof gate
+description: Rerun the AIgile Proof gate in CI with sealed and holdout acceptance tests, a test-gaming scan and an evidence report.
+author: Mark Gozner
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  holdout-archive:
+    description: Packed holdout tests (output of `aigile-proof holdout pack <dir>`), normally from a secret. Unpacked outside the workspace.
+    required: false
+    default: ''
+  holdout-path:
+    description: A directory on the runner, outside the workspace, that already holds the holdout tests (for example a private checkout).
+    required: false
+    default: ''
+  trusted-base:
+    description: Commit to compare proof state against, usually github.event.pull_request.base.sha. Catches rewritten logs and reseals.
+    required: false
+    default: ''
+  base:
+    description: Commit to scan the change against. Defaults to the trusted base, then the seal commit.
+    required: false
+    default: ''
+  fail-on:
+    description: Lowest finding severity that fails the gate (high, medium or info).
+    required: false
+    default: high
+  allow-incomplete:
+    description: Pass the step when holdout tests could not run (for example on pull requests from forks).
+    required: false
+    default: 'false'
+  comment:
+    description: Post or update an evidence comment on the pull request (needs pull-requests write).
+    required: false
+    default: 'true'
+  attest:
+    description: Sign the evidence as a GitHub artifact attestation (needs id-token write and attestations write).
+    required: false
+    default: 'false'
+  upload-evidence:
+    description: Upload .aigile-proof/evidence as the workflow artifact aigile-proof-evidence.
+    required: false
+    default: 'true'
+  setup-node:
+    description: Install Node.js with actions/setup-node. Set to false if the job already set up Node 20 or newer.
+    required: false
+    default: 'true'
+  node-version:
+    description: Node.js version for actions/setup-node.
+    required: false
+    default: '22'
+  working-directory:
+    description: Repository directory that contains .aigile-proof/.
+    required: false
+    default: '.'
+  github-token:
+    description: Token for the pull request comment.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  decision:
+    description: PASS, FAIL, INCOMPLETE or ERROR.
+    value: ${{ steps.gate.outputs.decision }}
+  evidence:
+    description: Path of the evidence JSON, relative to working-directory.
+    value: ${{ steps.gate.outputs.evidence }}
+  attestation-url:
+    description: URL of the signed attestation, when attest is true.
+    value: ${{ steps.attest.outputs.attestation-url }}
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.setup-node == 'true'
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install AIgile Proof
+      shell: bash
+      run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefix "$GITHUB_ACTION_PATH" >/dev/null
+
+    - name: Prepare holdout tests
+      id: holdout
+      shell: bash
+      env:
+        AIGILE_PROOF_HOLDOUT: ${{ inputs.holdout-archive }}
+        HOLDOUT_PATH: ${{ inputs.holdout-path }}
+      run: |
+        if [ -n "$AIGILE_PROOF_HOLDOUT" ]; then
+          dir="$RUNNER_TEMP/aigile-proof-holdout-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          node "$GITHUB_ACTION_PATH/tools/cli.js" holdout unpack "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "unpacked=true" >> "$GITHUB_OUTPUT"
+        elif [ -n "$HOLDOUT_PATH" ]; then
+          echo "dir=$HOLDOUT_PATH" >> "$GITHUB_OUTPUT"
+        else
+          echo "::notice::No holdout tests given; criteria with holdout tests will be INCOMPLETE."
+        fi
+
+    - name: Run the proof gate
+      id: gate
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        HOLDOUT_DIR: ${{ steps.holdout.outputs.dir }}
+        TRUSTED_BASE: ${{ inputs.trusted-base }}
+        SCAN_BASE: ${{ inputs.base }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          echo "::notice::Shallow clone; fetching full history so the gate can compare with the seal and the trusted base."
+          git fetch --quiet --unshallow || echo "::warning::Could not fetch full history; use actions/checkout with fetch-depth: 0."
+        fi
+        args=(gate --json --fail-on "$FAIL_ON" --actor github-actions --role ci)
+        if [ -n "$HOLDOUT_DIR" ]; then args+=(--holdout "$HOLDOUT_DIR"); fi
+        if [ -n "$TRUSTED_BASE" ]; then args+=(--trusted-base "$TRUSTED_BASE"); fi
+        if [ -n "$SCAN_BASE" ]; then args+=(--base "$SCAN_BASE"); fi
+        result="$RUNNER_TEMP/aigile-proof-gate.json"
+        set +e
+        node "$GITHUB_ACTION_PATH/tools/cli.js" "${args[@]}" > "$result"
+        set -e
+        decision=$(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).decision || "ERROR") } catch { console.log("ERROR") }' "$result")
+        echo "decision=$decision" >> "$GITHUB_OUTPUT"
+        if [ "$decision" != "ERROR" ]; then
+          echo "evidence=.aigile-proof/evidence/latest.json" >> "$GITHUB_OUTPUT"
+          cat .aigile-proof/evidence/latest.md
+          cat .aigile-proof/evidence/latest.md >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "## AIgile Proof gate: ERROR" >> "$GITHUB_STEP_SUMMARY"
+          echo "The gate could not run; see the step log." >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Remove holdout tests
+      if: always() && steps.holdout.outputs.unpacked == 'true'
+      shell: bash
+      env:
+        HOLDOUT_DIR: ${{ steps.holdout.outputs.dir }}
+      run: rm -rf "$HOLDOUT_DIR"
+
+    - name: Comment on the pull request
+      if: always() && inputs.comment == 'true' && github.event_name == 'pull_request' && steps.gate.outputs.decision != 'ERROR' && steps.gate.outputs.decision != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "$GITHUB_ACTION_PATH/tools/cli.js" ci comment || echo "::warning::Could not comment on the pull request. Grant pull-requests write, or set comment to false."
+
+    - name: Prepare attestation
+      id: predicate
+      if: always() && inputs.attest == 'true' && steps.gate.outputs.decision != 'ERROR' && steps.gate.outputs.decision != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        node "$GITHUB_ACTION_PATH/tools/cli.js" ci predicate --out "$RUNNER_TEMP/aigile-proof-predicate.json"
+        echo "path=$RUNNER_TEMP/aigile-proof-predicate.json" >> "$GITHUB_OUTPUT"
+        echo "subject=$(pwd)/.aigile-proof/evidence/latest.json" >> "$GITHUB_OUTPUT"
+
+    - name: Sign the evidence
+      id: attest
+      if: always() && steps.predicate.outputs.path != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ steps.predicate.outputs.subject }}
+        predicate-type: https://github.com/Gmark2000/AIgile-Proof/blob/main/docs/proof.md#evidence-predicate-v1
+        predicate-path: ${{ steps.predicate.outputs.path }}
+
+    - name: Upload evidence
+      if: always() && inputs.upload-evidence == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: aigile-proof-evidence
+        path: ${{ inputs.working-directory }}/.aigile-proof/evidence/
+        include-hidden-files: true
+        if-no-files-found: ignore
+
+    - name: Decide
+      shell: bash
+      env:
+        DECISION: ${{ steps.gate.outputs.decision }}
+        ALLOW_INCOMPLETE: ${{ inputs.allow-incomplete }}
+      run: |
+        case "$DECISION" in
+          PASS) echo "AIgile Proof gate: PASS" ;;
+          INCOMPLETE)
+            if [ "$ALLOW_INCOMPLETE" = "true" ]; then echo "::warning::AIgile Proof gate: INCOMPLETE (holdout tests did not run)."
+            else echo "::error::AIgile Proof gate: INCOMPLETE. Holdout tests did not run; supply holdout-archive or holdout-path, or set allow-incomplete."; exit 1; fi ;;
+          *) echo "::error::AIgile Proof gate: ${DECISION:-ERROR}"; exit 1 ;;
+        esac

@@ -1,0 +1,21 @@
+{
+  "name": "aigile-proof",
+  "version": "0.1.0",
+  "description": "AIgile Proof — specialist agents, per-role workflows, and end-to-end delivery sequences.",
+  "author": {
+    "name": "Mark Gozner",
+    "url": "https://github.com/Gmark2000"
+  },
+  "homepage": "https://github.com/Gmark2000/AIgile-Proof",
+  "repository": "https://github.com/Gmark2000/AIgile-Proof",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agile",
+    "agents",
+    "scrum",
+    "workflow",
+    "qa",
+    "architecture",
+    "product"
+  ]
+}

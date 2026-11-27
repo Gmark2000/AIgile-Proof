@@ -1,0 +1,34 @@
+{
+  "name": "aigile-proof",
+  "owner": {
+    "name": "Mark Gozner",
+    "url": "https://github.com/Gmark2000"
+  },
+  "metadata": {
+    "description": "AIgile Proof for Claude Code.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "aigile-proof",
+      "source": "./plugin",
+      "description": "AIgile Proof — specialist agents, per-role workflows, and end-to-end delivery sequences.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Mark Gozner",
+        "url": "https://github.com/Gmark2000"
+      },
+      "homepage": "https://github.com/Gmark2000/AIgile-Proof",
+      "license": "Apache-2.0",
+      "keywords": [
+        "agile",
+        "agents",
+        "scrum",
+        "workflow",
+        "qa",
+        "architecture",
+        "product"
+      ]
+    }
+  ]
+}

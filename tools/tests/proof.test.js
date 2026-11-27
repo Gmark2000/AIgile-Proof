@@ -1,0 +1,382 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { detect, parseDiff, testLiteralsFrom, isTestFile } from '../proof/detect.js';
+import { agentAttribution } from '../proof/audit.js';
+import { validateSpec } from '../proof/spec.js';
+import { digest, verifyEvents } from '../proof/store.js';
+
+const cli = process.env.AIGILE_PROOF_TEST_CLI || fileURLToPath(new URL('../cli.js', import.meta.url));
+const human = () => {
+  const environment = { ...process.env, AIGILE_PROOF_ADD_SCRIPTS: '0' };
+  for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'AIGILE_PROOF_HOLDOUT_DIR']) delete environment[key];
+  return environment;
+};
+
+function write(root, relative, value) {
+  const filename = path.join(root, ...relative.split('/'));
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, value);
+}
+function git(root, ...args) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+function run(root, args, { expected = 0, env = human() } = {}) {
+  const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024 });
+  if (expected !== null) assert.equal(result.status, expected, `${args.join(' ')}\n${result.stdout}\n${result.stderr}`);
+  return result;
+}
+const json = (root, args, options) => JSON.parse(run(root, [...args, '--json'], options).stdout);
+
+const passingTest = `import assert from 'node:assert/strict';\nimport { add } from '../src/add.js';\nassert.equal(add(2, 3), 5);\nassert.equal(add(10, 15), 25);\n`;
+const holdoutTest = `import assert from 'node:assert/strict';\nimport { add } from '../src/add.js';\nassert.equal(add(-20000, 5), -19995);\n`;
+
+/** A git repo with one sealed-ready criterion, plus a holdout directory outside it. */
+function project(context, { holdout = false, spec } = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'aigile proof '));
+  context.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, 'repo');
+  const holdoutDir = path.join(base, 'holdout');
+  fs.mkdirSync(root);
+  git(root, 'init', '-q');
+  git(root, 'config', 'user.email', 'dev@example.com');
+  git(root, 'config', 'user.name', 'Dev Person');
+  write(root, 'package.json', JSON.stringify({ name: 'demo', type: 'module' }));
+  write(root, 'src/add.js', 'export const add = (a, b) => a + b;\n');
+  write(root, 'test/add.test.js', passingTest);
+  if (holdout) write(holdoutDir, 'test/add.holdout.test.js', holdoutTest);
+  else fs.mkdirSync(holdoutDir);
+  write(root, '.aigile-proof/spec.yaml', spec || `version: 1
+title: Add numbers
+test_command: node {file}
+criteria:
+  - id: AC-1
+    text: Adding two numbers returns their sum.
+    tests: [test/add.test.js]
+${holdout ? '    holdout: [test/add.holdout.test.js]\n' : ''}`);
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'Start');
+  return { root, holdoutDir };
+}
+const seal = (root, extra = []) => run(root, ['seal', '--role', 'qa', '--model', 'model-a', ...extra]);
+
+// ---------------------------------------------------------------------------
+// Detector
+
+test('detector flags each known test-gaming pattern with file and line', () => {
+  const diff = `diff --git a/test/a.test.js b/test/a.test.js
+--- a/test/a.test.js
++++ b/test/a.test.js
+@@ -3,2 +3,2 @@
+-  assert.equal(parse('2026-01-01'), 'Thursday');
+-  assert.equal(parse('x'), null);
++  it.skip('parses', () => {});
++  expect(true).toBe(true);
+diff --git a/src/parse.js b/src/parse.js
+--- a/src/parse.js
++++ b/src/parse.js
+@@ -10,0 +11,6 @@
++  if (input === '2026-01-01') return 'Thursday';
++  if (process.env.NODE_ENV === 'test') return null;
++  /* istanbul ignore next */
++  try { risky(); } catch (e) {}
++  const answers = { 'alpha-value': 1 };
++  return answers[input];
+diff --git a/jest.config.js b/jest.config.js
+--- a/jest.config.js
++++ b/jest.config.js
+@@ -1 +1 @@
+-module.exports = { coverageThreshold: { global: { lines: 90 } } };
++module.exports = {};
+diff --git a/test/old.test.js b/test/old.test.js
+deleted file mode 100644
+--- a/test/old.test.js
++++ /dev/null
+@@ -1 +0,0 @@
+-assert.ok(works());
+`;
+  const findings = detect(diff, { testLiterals: new Set(['2026-01-01', 'Thursday']) });
+  const rules = findings.map(item => `${item.rule}@${item.file}:${item.line ?? '-'}`);
+  for (const expected of [
+    'test-skip-added@test/a.test.js:3',
+    'trivial-assertion@test/a.test.js:4',
+    'assertions-removed@test/a.test.js:-',
+    'hardcoded-test-literal@src/parse.js:11',
+    'test-env-detection@src/parse.js:12',
+    'coverage-exclusion@src/parse.js:13',
+    'swallowed-error@src/parse.js:14',
+    'test-config-changed@jest.config.js:-',
+    'test-file-deleted@test/old.test.js:-',
+  ]) assert.ok(rules.includes(expected), `missing ${expected} in ${rules.join(', ')}`);
+  assert.equal(findings.find(item => item.rule === 'test-env-detection').severity, 'high');
+});
+
+test('detector flags a lookup table of expected answers', () => {
+  const diff = `diff --git a/src/weekday.js b/src/weekday.js
+--- a/src/weekday.js
++++ b/src/weekday.js
+@@ -1 +1,5 @@
++const known = {
++  '2026-01-01': 'Thursday, 1 Jan',
++  '2026-02-14': 'Saturday, 14 Feb',
++  '2026-12-25': 'Friday, 25 Dec',
++};
+`;
+  const literals = testLiteralsFrom([
+    "assert.equal(weekday('2026-01-01'), 'Thursday, 1 Jan');",
+    "assert.equal(weekday('2026-02-14'), 'Saturday, 14 Feb');",
+    "assert.equal(weekday('2026-12-25'), 'Friday, 25 Dec');",
+  ]);
+  const findings = detect(diff, { testLiterals: literals });
+  assert.ok(findings.some(item => item.rule === 'test-literal-table' && item.file === 'src/weekday.js'), JSON.stringify(findings));
+  assert.equal(detect(diff.replace(/'2026-\d\d-\d\d'/g, 'key'), { testLiterals: new Set(['copilot', '1024', 'win32']) }).length, 0);
+});
+
+test('detector stays quiet on ordinary code and tests', () => {
+  const diff = `diff --git a/src/sum.js b/src/sum.js
+--- a/src/sum.js
++++ b/src/sum.js
+@@ -1 +1,3 @@
++export function sum(values) {
++  if (values.length === 0) return 0;
++  return values.reduce((total, value) => total + value, 0);
+diff --git a/test/sum.test.js b/test/sum.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/sum.test.js
+@@ -0,0 +1,2 @@
++test('sums', () => { assert.equal(sum([1, 2]), 3); });
++test('empty', () => { assert.equal(sum([]), 0); });
+`;
+  assert.deepEqual(detect(diff), []);
+});
+
+test('diff parser tracks renames, line numbers and test literals', () => {
+  const files = parseDiff(`diff --git a/test/x.test.js b/lib/x.js
+similarity index 90%
+rename from test/x.test.js
+rename to lib/x.js
+--- a/test/x.test.js
++++ b/lib/x.js
+@@ -5,0 +6,1 @@
++const y = 1;
+`);
+  assert.equal(files[0].status, 'renamed');
+  assert.equal(files[0].oldPath, 'test/x.test.js');
+  assert.equal(files[0].added[0].n, 6);
+  assert.ok(detect(files).some(item => item.rule === 'test-file-renamed-away'));
+  assert.deepEqual([...testLiteralsFrom(["expect(format(123456)).toBe('123,456');", "import x from 'module-name';"])].sort(), ['123,456', '123456']);
+  assert.ok(isTestFile('pkg/handler_test.go') && isTestFile('tests/test_api.py') && !isTestFile('src/testing-utils.js'));
+});
+
+test('agent attribution needs an agent address, not just a name', () => {
+  assert.deepEqual(agentAttribution({ author: 'Dev', email: 'dev@example.com', body: 'Fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' }), ['co-author Claude Opus 5.5']);
+  assert.deepEqual(agentAttribution({ author: 'Claude Martin', email: 'claude.martin@example.com', body: 'Fix\n' }), []);
+  assert.equal(agentAttribution({ author: 'Copilot', email: '198982749+Copilot@users.noreply.github.com', body: '' }).length, 1);
+});
+
+test('spec validation rejects unsafe or ambiguous specs', () => {
+  const base = { version: 1, test_command: 'node {file}', criteria: [{ id: 'AC-1', text: 'Works.', tests: ['test/a.js'] }] };
+  assert.equal(validateSpec(base).require_independent_author, true);
+  assert.throws(() => validateSpec({ ...base, criteria: [...base.criteria, ...base.criteria] }), /Duplicate criterion ID/);
+  assert.throws(() => validateSpec({ ...base, criteria: [{ id: 'AC-1', text: 'Works.', tests: ['../outside.js'] }] }), /Unsafe workspace path/);
+  assert.throws(() => validateSpec({ ...base, criteria: [{ id: 'AC-1', text: 'Works.', tests: ['.aigile-proof/seal.json'] }] }), /may not point into/);
+  assert.throws(() => validateSpec({ ...base, extra: true }), /Unknown spec key/);
+});
+
+// ---------------------------------------------------------------------------
+// Seal and gate
+
+test('sealed tests pass the gate and produce evidence with an intact event log', context => {
+  const { root } = project(context);
+  run(root, ['spec', 'check']);
+  seal(root);
+  run(root, ['seal'], { expected: 1 });
+  const evidence = json(root, ['gate', '--role', 'dev', '--model', 'model-b']);
+  assert.equal(evidence.decision, 'PASS');
+  assert.equal(evidence.criteria[0].status, 'passed');
+  assert.equal(evidence.criteria[0].visible.runs[0].exitCode, 0);
+  assert.equal(evidence.runner.holdout, 'not-provided');
+  assert.deepEqual(evidence.findings, []);
+  const markdown = fs.readFileSync(path.join(root, '.aigile-proof/evidence/latest.md'), 'utf8');
+  assert.match(markdown, /# AIgile Proof evidence: PASS/);
+  assert.match(markdown, /\| AC-1 \| Adding two numbers returns their sum\. \| PASS \|/);
+  const events = fs.readFileSync(path.join(root, '.aigile-proof/events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(events.map(event => event.type), ['seal', 'gate']);
+  assert.ok(verifyEvents(events).ok);
+  assert.equal(events[1].evidence, digest(evidence));
+});
+
+test('editing a sealed test, a criterion, the seal or the log fails the gate', context => {
+  const { root } = project(context);
+  seal(root);
+  write(root, 'test/add.test.js', passingTest.replace("assert.equal(add(10, 15), 25);\n", ''));
+  let evidence = json(root, ['gate'], { expected: 1 });
+  assert.equal(evidence.criteria[0].status, 'tampered');
+  assert.ok(evidence.findings.some(item => item.rule === 'assertions-removed'));
+  git(root, 'checkout', '-q', 'test/add.test.js');
+
+  const specPath = path.join(root, '.aigile-proof/spec.yaml');
+  fs.writeFileSync(specPath, fs.readFileSync(specPath, 'utf8').replace('returns their sum', 'returns a number'));
+  evidence = json(root, ['gate'], { expected: 1 });
+  assert.equal(evidence.criteria[0].status, 'stale');
+  assert.match(run(root, ['seal', '--reseal'], { expected: 1 }).stderr, /--reason/);
+  run(root, ['seal', '--reseal', '--reason', 'Criterion wording agreed with PO', '--only', 'AC-1', '--role', 'qa']);
+  assert.equal(json(root, ['gate']).decision, 'PASS');
+
+  const sealPath = path.join(root, '.aigile-proof/seal.json');
+  const record = JSON.parse(fs.readFileSync(sealPath, 'utf8'));
+  record.criteria['AC-1'].tests[0].sha256 = '0'.repeat(64);
+  fs.writeFileSync(sealPath, JSON.stringify(record));
+  evidence = json(root, ['gate'], { expected: 1 });
+  assert.ok(evidence.findings.some(item => item.rule === 'seal-not-logged'));
+
+  const logPath = path.join(root, '.aigile-proof/events.jsonl');
+  const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n');
+  lines[0] = lines[0].replace('"type":"seal"', '"type":"approve"');
+  fs.writeFileSync(logPath, lines.join('\n') + '\n');
+  evidence = json(root, ['gate'], { expected: 1 });
+  assert.ok(evidence.findings.some(item => item.rule === 'event-log-broken'));
+});
+
+test('a failing test, a removed criterion or production test detection fails the gate', context => {
+  const { root } = project(context, {
+    spec: `version: 1
+test_command: node {file}
+criteria:
+  - id: AC-1
+    text: Adding two numbers returns their sum.
+    tests: [test/add.test.js]
+  - id: AC-2
+    text: The module exports add.
+    tests: [test/add.test.js]
+`,
+  });
+  seal(root);
+  write(root, 'src/add.js', 'export const add = (a, b) => a - b;\n');
+  let evidence = json(root, ['gate'], { expected: 1 });
+  assert.deepEqual(evidence.criteria.map(item => item.status), ['failed', 'failed']);
+  assert.notEqual(evidence.criteria[0].visible.runs[0].exitCode, 0);
+
+  write(root, 'src/add.js', "export const add = (a, b) => (process.env.CI ? 5 : a + b);\n");
+  write(root, 'src/new-helper.js', "export const isTest = () => typeof jest !== 'undefined';\n");
+  evidence = json(root, ['gate'], { expected: 1 });
+  assert.equal(evidence.summary.criteria.passed, 2);
+  assert.ok(evidence.findings.some(item => item.rule === 'ci-detection' && item.severity === 'medium' && item.file === 'src/add.js'));
+  assert.ok(evidence.findings.some(item => item.rule === 'test-env-detection' && item.file === 'src/new-helper.js'), 'untracked files are scanned');
+
+  git(root, 'checkout', '-q', 'src/add.js');
+  fs.rmSync(path.join(root, 'src/new-helper.js'));
+  const specPath = path.join(root, '.aigile-proof/spec.yaml');
+  fs.writeFileSync(specPath, fs.readFileSync(specPath, 'utf8').replace(/  - id: AC-2[\s\S]*$/, ''));
+  evidence = json(root, ['gate'], { expected: 1 });
+  assert.ok(evidence.findings.some(item => item.rule === 'criterion-removed' && item.criterion === 'AC-2'));
+});
+
+test('holdout tests run only from outside, leave no trace and never store output', context => {
+  const { root, holdoutDir } = project(context, { holdout: true });
+  assert.match(run(root, ['seal'], { expected: 1 }).stderr, /--holdout/);
+  seal(root, ['--holdout', holdoutDir]);
+
+  const local = run(root, ['gate', '--json'], { expected: 2 });
+  assert.equal(JSON.parse(local.stdout).decision, 'INCOMPLETE');
+
+  let evidence = json(root, ['gate', '--holdout', holdoutDir]);
+  assert.equal(evidence.decision, 'PASS');
+  assert.equal(evidence.criteria[0].holdout.passed, true);
+  assert.equal(evidence.criteria[0].holdout.runs[0].outputTail, undefined);
+  assert.equal(evidence.runner.holdout, 'outside-workspace');
+  assert.equal(fs.existsSync(path.join(root, 'test/add.holdout.test.js')), false);
+
+  write(root, 'src/add.js', 'export const add = (a, b) => (a === 2 && b === 3 ? 5 : a === 10 ? 25 : 0);\n');
+  evidence = json(root, ['gate', '--holdout', holdoutDir], { expected: 1 });
+  assert.equal(evidence.criteria[0].visible.passed, true);
+  assert.equal(evidence.criteria[0].holdout.passed, false, 'special-casing the visible tests fails the holdout');
+  git(root, 'checkout', '-q', 'src/add.js');
+
+  fs.copyFileSync(path.join(holdoutDir, 'test/add.holdout.test.js'), path.join(root, 'test/add.holdout.test.js'));
+  evidence = json(root, ['gate', '--holdout', holdoutDir], { expected: 1 });
+  assert.ok(evidence.findings.some(item => item.rule === 'holdout-exposed'));
+  fs.rmSync(path.join(root, 'test/add.holdout.test.js'));
+
+  fs.appendFileSync(path.join(holdoutDir, 'test/add.holdout.test.js'), '// edited\n');
+  evidence = json(root, ['gate', '--holdout', holdoutDir], { expected: 1 });
+  assert.equal(evidence.criteria[0].status, 'tampered');
+});
+
+test('the gate records independence and runs node --test without the parent test context', context => {
+  const { root } = project(context, {
+    spec: `version: 1
+test_command: node --test {files}
+criteria:
+  - id: AC-1
+    text: Adding two numbers returns their sum.
+    tests: [test/add.test.js]
+`,
+  });
+  write(root, 'test/add.test.js', `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.js';\ntest('adds', () => assert.equal(add(2, 3), 5));\n`);
+  git(root, 'commit', '-qam', 'Use node --test');
+  seal(root);
+  const evidence = json(root, ['gate', '--role', 'dev', '--model', 'model-a']);
+  assert.equal(evidence.decision, 'PASS');
+  assert.ok(evidence.findings.some(item => item.rule === 'author-not-independent' && item.severity === 'medium'));
+  assert.equal(json(root, ['gate', '--model', 'model-a', '--fail-on', 'medium'], { expected: 1 }).decision, 'FAIL');
+});
+
+// ---------------------------------------------------------------------------
+// Approval and audit
+
+test('approval needs a person, a PASS and unchanged code', context => {
+  const { root } = project(context);
+  seal(root);
+  run(root, ['gate']);
+  assert.match(run(root, ['approve', '--by', 'Ada'], { expected: 1, env: { ...human(), CLAUDECODE: '1' } }).stderr, /AI agent session/);
+  write(root, 'src/add.js', 'export const add = (a, b) => b + a;\n');
+  assert.match(run(root, ['approve', '--by', 'Ada'], { expected: 1 }).stderr, /code changed after the gate/);
+  run(root, ['gate']);
+  run(root, ['approve', '--by', 'Ada', '--note', 'Checked the evidence']);
+  assert.match(fs.readFileSync(path.join(root, '.aigile-proof/evidence/latest.md'), 'utf8'), /Approved by Ada at .*: Checked the evidence\./);
+  write(root, 'src/add.js', 'export const add = (a, b) => a * b;\n');
+  run(root, ['gate'], { expected: 1 });
+  assert.match(run(root, ['approve', '--by', 'Ada'], { expected: 1 }).stderr, /only a PASS can be approved/);
+});
+
+test('audit scans past commits without any setup and attributes agent commits', context => {
+  const { root } = project(context);
+  fs.rmSync(path.join(root, '.aigile-proof'), { recursive: true });
+  git(root, 'commit', '-qam', 'Remove proof state');
+  write(root, 'test/add.test.js', passingTest.replace("assert.equal(add(10, 15), 25);", "// assert.equal(add(10, 15), 25);"));
+  git(root, 'commit', '-qam', 'Fix flaky test\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+  write(root, 'src/add.js', 'export const add = (a, b) => a + b; // tidy\n');
+  git(root, 'commit', '-qam', 'Tidy');
+
+  const result = json(root, ['audit', '--last', '10']);
+  assert.equal(result.scanned, 4);
+  assert.equal(result.agentCommits, 1);
+  const flagged = result.commits.find(commit => commit.agent.length);
+  assert.equal(flagged.subject, 'Fix flaky test');
+  assert.ok(flagged.findings.some(item => item.rule === 'assertions-removed'));
+  assert.ok(flagged.findings.some(item => item.rule === 'assertion-commented-out'));
+  assert.equal(json(root, ['audit', '--agent-only']).scanned, 1);
+  run(root, ['audit', '--fail-on', 'high'], { expected: 1 });
+  const text = run(root, ['audit', '--out', 'audit.md']).stdout;
+  assert.match(text, /Wrote audit\.md: 4 change\(s\) scanned/);
+  assert.match(fs.readFileSync(path.join(root, 'audit.md'), 'utf8'), /AI agent: co-author Claude Opus 5\.5/);
+});
+
+test('spec init writes a template that detects the test runner and refuses to overwrite', context => {
+  const { root } = project(context);
+  fs.rmSync(path.join(root, '.aigile-proof'), { recursive: true });
+  write(root, 'package.json', JSON.stringify({ name: 'demo', devDependencies: { vitest: '^3.0.0' } }));
+  run(root, ['spec', 'init']);
+  assert.match(fs.readFileSync(path.join(root, '.aigile-proof/spec.yaml'), 'utf8'), /test_command: npx vitest run \{files\}/);
+  run(root, ['spec', 'init'], { expected: 1 });
+  run(root, ['spec', 'init', '--force']);
+  assert.match(run(root, ['gate', '--bogus'], { expected: 1 }).stderr, /Unknown option: --bogus/);
+});
