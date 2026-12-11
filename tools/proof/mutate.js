@@ -5,6 +5,7 @@
 // flagged as vacuous (`vacuous-tests`, high); surviving mutants are reported with exact
 // file:line and before/after expressions (`mutants-survived`, medium).
 import fs from 'node:fs';
+import path from 'node:path';
 import { inside, git, workspaceFiles } from './store.js';
 import { isTestFile } from './detect.js';
 
@@ -190,6 +191,20 @@ export function generateMutants(changedLinesByFile, root, { maxMutants = 12 } = 
   return selected;
 }
 
+function clearPycacheFor(filename) {
+  if (!/\.py$/i.test(filename)) return;
+  const dir = path.join(path.dirname(filename), '__pycache__');
+  if (!fs.existsSync(dir)) return;
+  const stem = path.basename(filename, path.extname(filename));
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.startsWith(`${stem}.`) && entry.endsWith('.pyc')) {
+        fs.rmSync(path.join(dir, entry), { force: true });
+      }
+    }
+  } catch { /* ignore */ }
+}
+
 /**
  * Execute tests against each mutant, unconditionally restoring the original source bytes.
  * `runOnce` must return `{ passed: boolean }`.
@@ -204,6 +219,7 @@ export function runMutations(root, mutants, runOnce) {
   for (const mutant of mutants) {
     const filename = inside(root, mutant.file);
     const original = fs.readFileSync(filename);
+    clearPycacheFor(filename);
     try {
       fs.writeFileSync(filename, mutant.source, 'utf8');
       const result = runOnce();
@@ -220,6 +236,7 @@ export function runMutations(root, mutants, runOnce) {
       }
     } finally {
       fs.writeFileSync(filename, original);
+      clearPycacheFor(filename);
     }
   }
 

@@ -381,3 +381,28 @@ criteria:
   status = JSON.parse(run(root, ['workflow', 'advance', runId, '--result', 'evidence/r4.json']).stdout);
   assert.equal(status.status, 'completed');
 });
+
+test('Python diff-scoped mutation clears __pycache__ so restored source never loads stale mutant bytecode', context => {
+  const py = childProcess.spawnSync('python3', ['--version'], { encoding: 'utf8' });
+  if (py.status !== 0) { context.skip('python3 not available'); return; }
+  const { root } = initRepo(context);
+  write(root, 'src/fee.py', 'def calc_fee(amount, vip):\n    return amount\n');
+  write(root, 'tests/test_fee.py', 'import unittest\nfrom src.fee import calc_fee\nclass TestFee(unittest.TestCase):\n    def test_type(self):\n        self.assertEqual(type(calc_fee(100, True)), int)\nif __name__ == "__main__":\n    unittest.main()\n');
+  write(root, '.aigile-proof/spec.yaml', 'version: 1\ntitle: Py Fee\ntest_command: python3 -m unittest {files}\ncriteria:\n  - id: PY-1\n    text: Python VIP fee\n    tests: [tests/test_fee.py]\n');
+  git(root, 'add', '.'); git(root, 'commit', '-q', '-m', 'base py');
+  run(root, ['seal', '--role', 'qa', '--model', 'qa-py']);
+  git(root, 'add', '.'); git(root, 'commit', '-q', '-m', 'seal py');
+
+  const impl = 'def calc_fee(amount, vip):\n    if vip and amount >= 100:\n        return amount - 10\n    return amount\n';
+  write(root, 'src/fee.py', impl);
+  const vac = json(root, ['gate', '--mutate', '--role', 'dev', '--model', 'dev-py'], { expected: 1 });
+  assert.equal(vac.decision, 'FAIL');
+  assert.ok(vac.findings.some(f => f.rule === 'vacuous-tests'));
+
+  write(root, 'tests/test_fee.py', 'import unittest\nfrom src.fee import calc_fee\nclass TestFee(unittest.TestCase):\n    def test_vip(self):\n        self.assertEqual(calc_fee(100, True), 90)\n        self.assertEqual(calc_fee(99, True), 99)\n        self.assertEqual(calc_fee(100, False), 100)\nif __name__ == "__main__":\n    unittest.main()\n');
+  run(root, ['seal', '--reseal', '--reason', 'Strengthen Python assertions', '--role', 'qa', '--model', 'qa-py']);
+  const strong = json(root, ['gate', '--mutate', '--role', 'dev', '--model', 'dev-py'], { expected: 0 });
+  assert.equal(strong.decision, 'PASS');
+  assert.equal(strong.criteria[0].mutation.score, 1);
+  assert.equal(fs.readFileSync(path.join(root, 'src/fee.py'), 'utf8'), impl);
+});

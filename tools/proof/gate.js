@@ -117,7 +117,7 @@ function commandLines(template, files) {
   return [template];
 }
 function testEnvironment() {
-  const environment = { ...process.env };
+  const environment = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
   for (const key of ['NODE_TEST_CONTEXT', 'AIGILE_PROOF_HOLDOUT_DIR']) delete environment[key];
   return environment;
 }
