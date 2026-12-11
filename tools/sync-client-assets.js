@@ -61,7 +61,7 @@ function update(relative, content) {
 }
 try {
   const inputs = new Set([
-    ...tracked.filter(relative => /^(core\/|tools\/|docs\/|mcp\/|package\.json$|README\.md$|CHANGELOG\.md$|LICENSE|NOTICE$|THIRD_PARTY_NOTICES\.md$)/.test(relative)),
+    ...tracked.filter(relative => /^(core\/|tools\/|docs\/|mcp\/|package\.json$|README\.md$|CHANGELOG\.md$|CITATION\.cff$|LICENSE|NOTICE$|THIRD_PARTY_NOTICES\.md$)/.test(relative)),
     ...collect(path.join(root, 'core/skills-portable'), 'core/skills-portable'),
     ...collect(path.join(root, 'tools/shared'), 'tools/shared'),
     ...collect(path.join(root, 'tools/tests'), 'tools/tests'),
@@ -97,7 +97,7 @@ try {
   }
   const releaseFiles = [...new Set([
     ...['core', 'docs', 'mcp', 'tools', 'dist', 'plugin', '.claude-plugin', 'copilot-plugin', '.github/plugin'].flatMap(directory => collect(path.join(stage, directory), directory)),
-    ...[...inputs].filter(relative => /^(README\.md|CHANGELOG\.md|LICENSE[^/]*|NOTICE|THIRD_PARTY_NOTICES\.md|package\.json)$/.test(relative)),
+    ...[...inputs].filter(relative => /^(README\.md|CHANGELOG\.md|CITATION\.cff|LICENSE[^/]*|NOTICE|THIRD_PARTY_NOTICES\.md|package\.json)$/.test(relative)),
   ])].filter(relative => !relative.startsWith('tools/installer/')).sort();
   for (const relative of releaseFiles.filter(relative => /^(dist|plugin|\.claude-plugin|copilot-plugin|\.github\/plugin)\//.test(relative))) {
     update(relative, fs.readFileSync(path.join(stage, relative)));

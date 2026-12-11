@@ -212,33 +212,6 @@ async function ensureAuthConfigured({ tokenFromFlags = null, nonInteractive = fa
   return { configured: true, changed: false, npmrcPath };
 }
 
-function pruneLegacy(dest) {
-  // Remove artifacts that earlier installer versions created
-  // - docs/ (skeleton docs)
-  // - .aigile-proof (marker file)
-  const targets = [
-    path.join(dest, 'docs'),
-    path.join(dest, '.aigile-proof')
-  ];
-  let removed = [];
-  for (const p of targets) {
-    try {
-      if (fs.existsSync(p)) {
-        const stat = fs.statSync(p);
-        if (stat.isDirectory()) fs.rmSync(p, { recursive: true, force: true });
-        else fs.rmSync(p, { force: true });
-        removed.push(p);
-      }
-    } catch { /* no-op */ }
-  }
-  if (removed.length) {
-    const color = (code) => (s) => `\x1b[${code}m${s}\x1b[0m`;
-    const yellow = color(33);
-    console.log(yellow(`Pruned legacy artifacts:`));
-    for (const p of removed) console.log(`  - ${p}`);
-  }
-}
-
 async function askYesNo(question, def = true) {
   return new Promise((resolve) => {
     const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
@@ -359,131 +332,6 @@ function describePlatforms(target) {
     target.claude && 'claude',
     target.codex && 'codex',
   ].filter(Boolean).join(', ');
-}
-
-async function installInteractive({ autoYes = false }) {
-  const dest = process.cwd();
-  printInstallBanner({ showGMSignature: true });
-
-  // ── CLI flag overrides ──
-  const forcedCopilot = process.argv.includes('--for-copilot');
-  const forcedClaude = process.argv.includes('--for-claude');
-  const forcedJavaInstructions = process.argv.includes('--with-java-instructions');
-
-  // ── Platform selector ──
-  let platforms = [];
-  if (forcedCopilot || forcedClaude) {
-    // Explicit flags take precedence
-    if (forcedCopilot) platforms.push('copilot');
-    if (forcedClaude) platforms.push('claude');
-  } else if (autoYes) {
-    platforms = detectPlatforms(dest); // match the IDEs this project already uses
-    console.log(`Detected target platform(s): ${platforms.join(', ')}`);
-  } else {
-    const detected = detectPlatforms(dest);
-    const platformSelections = await multiSelectPrompt({
-      title: 'Select target platforms:',
-      options: [
-        { label: 'GitHub Copilot (.github/agents/)', value: 'copilot' },
-        { label: 'Claude Code (.claude/agents/ + .claude/skills/ + CLAUDE.md)', value: 'claude' },
-      ],
-      defaults: detected,
-    });
-    platforms = platformSelections.length > 0 ? platformSelections : detected;
-  }
-
-  const installCopilot = platforms.includes('copilot');
-  const installClaudeFlag = platforms.includes('claude');
-
-  // ── Optional components (only shown in interactive mode) ──
-  let addMcpJson = false;
-  let addMcpSettings = false;
-  let addJavaInstructions = forcedJavaInstructions;
-  if (autoYes) {
-    addMcpJson = false;
-    addMcpSettings = false;
-  } else {
-    const mcpTargets = [
-      installCopilot && '.vscode/mcp.json',
-      installClaudeFlag && '.mcp.json',
-    ].filter(Boolean).join(' + ');
-    const componentOptions = [
-      { label: `Install MCP servers (${mcpTargets} from mcp/servers.json)`, value: 'mcpJson' },
-    ];
-    if (installCopilot) {
-      // VS Code specific extras
-      componentOptions.push({ label: 'Add mock .vscode/settings.json MCP endpoints', value: 'mcpSettings' });
-      componentOptions.push({ label: 'Include Java contributor instructions (.github/instructions/java.instructions.md)', value: 'javaInstructions' });
-    }
-    const selections = await multiSelectPrompt({
-      title: 'Select optional components:',
-      options: componentOptions,
-      defaults: forcedJavaInstructions ? ['mcpJson', 'javaInstructions'] : ['mcpJson'],
-    });
-    addMcpJson = selections.includes('mcpJson');
-    addMcpSettings = selections.includes('mcpSettings');
-    if (!forcedJavaInstructions) addJavaInstructions = selections.includes('javaInstructions');
-  }
-
-  // ── Run platform-specific installers ──
-  let claudeResult = null;
-  if (installCopilot) {
-    installGithubCopilot(dest, { addJavaInstructions });
-  }
-  if (installClaudeFlag) {
-    claudeResult = installClaudeCode(dest);
-  }
-
-  // ── Post-install shared steps ──
-  maybeAddConsumerScripts(dest);
-  if (process.argv.includes('--prune-legacy')) pruneLegacy(dest);
-  if (addMcpSettings) writeMockMcp(dest);
-  if (addMcpJson) {
-    if (installCopilot) writeMcpJson(dest);
-    if (installClaudeFlag) writeClaudeMcpJson(dest);
-  }
-  if (installCopilot) writeVscodeSettings(dest);
-  writeManifest(dest, { addMcpJson, addMcpSettings, addJavaInstructions, forClaude: installClaudeFlag });
-
-  // ── Print summary ──
-  try {
-    const coreDir = path.join(dest, '.aigile-proof-core');
-    const coreFiles = listFilesRecursive(coreDir).length;
-    const color = (code) => (s) => `\x1b[${code}m${s}\x1b[0m`;
-    const green = color(32);
-    const cyan = color(36);
-    const yellow = color(33);
-    console.log(`\n${green('Summary:')}`);
-    console.log(`  - .aigile-proof-core files: ${cyan(String(coreFiles))}`);
-
-    if (installCopilot) {
-      const agentsDir = path.join(dest, '.github', 'agents');
-      const agentCount = fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir).filter(f => f.endsWith('.agent.md')).length : 0;
-      console.log(`  - Copilot custom agents: ${cyan(String(agentCount))}`);
-    }
-
-    if (installClaudeFlag && claudeResult) {
-      console.log(`  - Claude Code subagents: ${cyan(String(claudeResult.agents))}`);
-      console.log(`  - Claude Code skills: ${cyan(String(claudeResult.skills.total))} (${claudeResult.skills.commandSkills} agent workflows, ${claudeResult.skills.workflowSkills} delivery workflows)`);
-      console.log(`  - ${yellow('CLAUDE.md')} AIgile Proof section written`);
-    }
-
-    if (addMcpJson) console.log(`  - ${yellow('.vscode/mcp.json')} generated (fill API keys)`);
-    if (addMcpSettings) console.log(`  - ${yellow('.vscode/settings.json')} updated with mock MCP servers`);
-    if (addJavaInstructions) console.log(`  - ${yellow('.github/instructions/java.instructions.md')} copied`);
-
-    console.log(`\n${green('Next steps:')}`);
-    let step = 1;
-    if (installCopilot) {
-      console.log(`  ${step++}) Open VS Code and select an agent from the ${yellow('Agents dropdown')} in Copilot Chat`);
-    }
-    if (installClaudeFlag) {
-      console.log(`  ${step++}) Open Claude Code here and run ${yellow('/aigile-proof')} for routing help`);
-      console.log(`  ${step++}) Type ${yellow('/aigile-proof-')} to browse workflows (e.g. /aigile-proof-dev-develop-story)`);
-      console.log(`  ${step++}) Delegate to a specialist by asking, e.g. ${yellow('"use the qa subagent to design tests"')}`);
-    }
-    if (addMcpJson) console.log(`  ${step++}) When prompted, provide the required API keys for MCP servers`);
-  } catch { }
 }
 
 function kebabCaseName(fileName) {
@@ -3028,17 +2876,21 @@ function buildClaudePlugin() {
     const from = path.join(srcCore, bucket);
     if (fs.existsSync(from)) copyDir(from, path.join(pluginRoot, 'core', bucket));
   }
+  for (const noticeFile of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+    const from = path.join(root, noticeFile);
+    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(pluginRoot, noticeFile));
+  }
 
   const version = getPackageVersion();
   const pluginJson = {
     name: CLAUDE_PLUGIN_NAME,
     version,
-    description: 'AIgile Proof — specialist agents, per-role workflows, and end-to-end delivery sequences.',
+    description: 'AIgile Proof — sealed acceptance-test proof gate, test-gaming audit, and specialist Agile agent team for Claude Code.',
     author: { name: 'Mark Gozner', url: 'https://github.com/Gmark2000' },
     homepage: 'https://github.com/Gmark2000/AIgile-Proof',
     repository: 'https://github.com/Gmark2000/AIgile-Proof',
     license: 'Apache-2.0',
-    keywords: ['agile', 'agents', 'scrum', 'workflow', 'qa', 'architecture', 'product'],
+    keywords: ['acceptance-criteria', 'sealed-tests', 'holdout-tests', 'test-integrity', 'proof-gate', 'agile', 'agents', 'workflow', 'qa'],
   };
   write(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), JSON.stringify(pluginJson, null, 2) + '\n');
   write(path.join(pluginRoot, 'README.md'), generateClaudePluginReadme({
@@ -3118,17 +2970,21 @@ function buildCopilotPlugin() {
     if (fs.existsSync(from)) copyDir(from, path.join(pluginRoot, COPILOT_PLUGIN_RESOURCES, bucket));
   }
   fs.copyFileSync(path.join(srcCore, 'core-config.yaml'), path.join(pluginRoot, COPILOT_PLUGIN_RESOURCES, 'core-config.yaml'));
+  for (const noticeFile of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+    const from = path.join(root, noticeFile);
+    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(pluginRoot, noticeFile));
+  }
 
   const version = getPackageVersion();
   const pluginJson = {
     name: CLAUDE_PLUGIN_NAME,
-    description: 'AIgile Proof for GitHub Copilot — specialist agents, per-role skills and end-to-end delivery workflows.',
+    description: 'AIgile Proof for GitHub Copilot — sealed acceptance-test proof gate, test-gaming audit, and specialist Agile agent team.',
     version,
     author: { name: 'Mark Gozner', url: 'https://github.com/Gmark2000' },
     homepage: 'https://github.com/Gmark2000/AIgile-Proof',
     repository: 'https://github.com/Gmark2000/AIgile-Proof',
     license: 'Apache-2.0',
-    keywords: ['agile', 'agents', 'scrum', 'workflow', 'qa', 'architecture', 'product'],
+    keywords: ['acceptance-criteria', 'sealed-tests', 'holdout-tests', 'test-integrity', 'proof-gate', 'agile', 'agents', 'workflow', 'qa'],
     category: 'productivity',
     agents: 'agents/',
     skills: 'skills/',
@@ -3397,27 +3253,6 @@ async function managedInstallCommand(command, options) {
   const result = applyManagedPlan(dest, entries, { targets, legacyTargets, version: getPackageVersion() });
   console.log(`Installed ${selected.join(', ')}: ${result.changed} changed outputs; ownership manifest saved.`);
   if (target.codex) console.warn('Codex compatibility baseline: CLI 0.153.4. Client version/discovery is not checked; older clients and IDE /goal parity are unverified. Project configuration requires trust; trust and global settings were not changed.');
-}
-
-function maybeAddConsumerScripts(dest) {
-  if (process.env.AIGILE_PROOF_ADD_SCRIPTS === '0') return;
-  const pkgPath = path.join(dest, 'package.json');
-  if (!fs.existsSync(pkgPath)) return; // consumer has no package.json
-  try {
-    const pkg = JSON.parse(read(pkgPath));
-    pkg.scripts = pkg.scripts || {};
-    let changed = false;
-    const additions = {
-      'aigile-proof:install': 'aigile-proof install --yes',
-      'aigile-proof:bundle': 'aigile-proof bundle',
-      'aigile-proof:status': 'aigile-proof status',
-      'aigile-proof:list': 'aigile-proof list:agents'
-    };
-    for (const [k, v] of Object.entries(additions)) {
-      if (!pkg.scripts[k]) { pkg.scripts[k] = v; changed = true; }
-    }
-    if (changed) write(pkgPath, JSON.stringify(pkg, null, 2));
-  } catch { /* ignore */ }
 }
 
 function writeManifest(dest, { addMcpJson = false, addMcpSettings = false, addJavaInstructions = false, forClaude = false } = {}) {

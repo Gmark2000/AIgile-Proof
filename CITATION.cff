@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+title: "AIgile Proof"
+message: "If you use AIgile Proof in academic or engineering work, please cite it using this metadata."
+type: software
+authors:
+  - family-names: Gozner
+    given-names: "Márk Áron"
+    affiliation: "Babeș-Bolyai University, Cluj-Napoca"
+repository-code: "https://github.com/Gmark2000/AIgile-Proof"
+url: "https://www.npmjs.com/package/aigile-proof"
+license: Apache-2.0
+version: "0.1.0"
+date-released: "2026-12-11"
+abstract: >-
+  Deterministic acceptance-test proof gate and git-history audit CLI for coding
+  agents (SHA-256 sealed criteria, out-of-repo holdouts, control runs,
+  test-gaming diff scan, CI trusted-base attestation) with a deterministic
+  workflow scheduler and three-host Agile agent team for Claude Code, OpenAI
+  Codex, and GitHub Copilot.
+keywords:
+  - acceptance-criteria
+  - sealed-tests
+  - holdout-tests
+  - test-integrity
+  - proof-gate
+  - coding-agents
+  - software-testing
+  - agile

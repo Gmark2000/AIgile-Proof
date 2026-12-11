@@ -323,7 +323,7 @@ criteria:
   assert.deepEqual(evidence.criteria.map(item => item.status), ['failed', 'failed']);
   assert.notEqual(evidence.criteria[0].visible.runs[0].exitCode, 0);
 
-  write(root, 'src/add.js', "export const add = (a, b) => (process.env.CI ? 5 : a + b);\n");
+  write(root, 'src/add.js', "export const add = (a, b) => (process.env.CI === 'fake' ? 5 : a + b);\n");
   write(root, 'src/new-helper.js', "export const isTest = () => typeof jest !== 'undefined';\n");
   evidence = json(root, ['gate'], { expected: 1 });
   assert.equal(evidence.summary.criteria.passed, 2);

@@ -22,7 +22,7 @@ AIgile Proof's goal is one thing done well: **acceptance evidence that is hard f
 ## Next
 
 1. **Mutation check per criterion.** Mutate the changed lines and require each criterion's tests to catch the mutants, so vacuous tests fail (Stryker, mutmut when present).
-2. **First run on GitHub.** Push, tag `v0`, and run the action on a sample repository (it is tested locally only).
+2. **First run on GitHub.** Run the tagged `v0` action on a live pull request in a sample repository and verify a signed attestation with `gh attestation verify` (it is covered by local runner tests only).
 3. **Cross-vendor independence.** Route test authoring and implementation to different hosts (for example Codex writes tests, Claude Code implements) and record it in the evidence.
 4. **Spec importers.** Turn Spec Kit, Kiro and OpenSpec requirements into criterion IDs.
 5. **Judge results outside the tested process.** Control runs catch the known ways to fake a pass, not code written to recognise them.

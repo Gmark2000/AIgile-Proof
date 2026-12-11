@@ -127,5 +127,6 @@ Enterprise Cloud.
 ## Status
 
 The action's shell steps are covered by local tests that run them with the runner's
-environment files (`GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`). It has not yet run on GitHub
-itself; that needs the repository to be pushed and tagged `v0`.
+environment files (`GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`). The repository is public and
+tagged `v0`, but the action has not yet been executed in a live GitHub Actions pull request
+run.

@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
   `control-run-missing` and `control-runs-off`, and the spec key `control_runs`.
 - Both orchestrators and the orchestration skills now have QA seal tests before the developer
   starts, and use the proof gate's decision as the result.
+- `CITATION.cff` at the repository root, and bundled `LICENSE`, `NOTICE`, and
+  `THIRD_PARTY_NOTICES.md` inside the standalone `plugin/` and `copilot-plugin/` directories.
 
 ### Changed
 - `seal` runs the tests once and records whether they already passed.
@@ -32,9 +34,20 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - `npm pack --dry-run` failed because its flag reached the nested `npm pack`.
 - `npm test` failed on a fresh clone because `dist/` was not built yet.
+- `tools/tests/proof.test.js` failed under `CI=true` because its synthetic `process.env.CI`
+  branch altered `add()` during GitHub Actions test runs.
+- `aigile-proof doctor` now verifies v2 object-map manifest records using `.hash` (previously
+  expected an array with `.sha256` and reported zero records).
+- Removed unreachable legacy CLI helpers (`pruneLegacy`, `installInteractive`,
+  `maybeAddConsumerScripts`) from `tools/cli.js`.
+- Fixed third-party attribution and documentation mismatches: added omitted
+  `spring-boot.instructions.md` to `THIRD_PARTY_NOTICES.md`, clarified BMAD-METHOD scope and
+  replaced six `AIgile Proof™ Core` headers, updated `package.json`/plugin descriptions and
+  keywords to highlight the proof gate, reconciled `README.md` counts/paths/script notes, and
+  fixed contradictory reporting guidance in `SECURITY.md`.
 - The validation workflow now runs the test suite.
 
-## [0.1.0] - 2026-11-27
+## [0.1.0] - 2026-11-27 (published 2026-12-11)
 
 First public release of AIgile Proof.
 

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { applyManagedPlan, safePath } from '../shared/managed-install.js';
+import { doctorCommand } from '../shared/doctor.js';
 
 function fixture(context) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aigile-proof managed space '));
@@ -350,4 +351,34 @@ test('symlinked directories and malformed ownership ledgers are rejected', conte
     fs.writeFileSync(`${root}/.aigile-proof-manifest.json`, JSON.stringify(manifest));
     assert.throws(() => applyManagedPlan(root, [entry()], options), /Invalid ownership manifest/);
   }
+});
+
+test('doctor verifies v2 object-map manifest records for whole files, blocks, json entries and missing files', context => {
+  const root = fixture(context);
+  const block = { path: 'AGENTS.md', content: '<!-- START -->\nmanaged\n<!-- END -->', markers: ['<!-- START -->', '<!-- END -->'], owners: ['codex'] };
+  const server = { path: '.vscode/mcp.json', jsonPath: ['servers', 'github'], content: JSON.stringify({ command: 'npx' }), owners: ['codex'] };
+  applyManagedPlan(root, [entry('clean'), block, server], options);
+
+  let report = doctorCommand(root);
+  assert.equal(report.manifest.present, true);
+  assert.equal(report.manifest.totalRecords, 3);
+  assert.deepEqual(report.manifest.modifiedOrMissing, []);
+
+  fs.writeFileSync(path.join(root, '.aigile-proof-core/test.md'), 'edited');
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), '<!-- START -->\nchanged\n<!-- END -->');
+  fs.writeFileSync(path.join(root, '.vscode/mcp.json'), JSON.stringify({ servers: { github: { command: 'edited' } } }, null, 2));
+  report = doctorCommand(root);
+  assert.equal(report.manifest.totalRecords, 3);
+  assert.deepEqual(
+    report.manifest.modifiedOrMissing.map(item => [item.path, item.status]).sort(),
+    [
+      ['.aigile-proof-core/test.md', 'modified'],
+      ['.vscode/mcp.json', 'modified-json-entry'],
+      ['AGENTS.md', 'modified-block'],
+    ],
+  );
+
+  fs.rmSync(path.join(root, '.aigile-proof-core/test.md'));
+  report = doctorCommand(root);
+  assert.ok(report.manifest.modifiedOrMissing.some(item => item.path === '.aigile-proof-core/test.md' && item.status === 'missing'));
 });
