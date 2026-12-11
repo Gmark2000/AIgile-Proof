@@ -417,7 +417,8 @@ test('metadata segments cannot enter snapshots evidence definitions or inputs', 
   }
   evidence(root, '.git-not-metadata.txt');
   assert.equal(typeof codeSnapshot(root, ['.git-not-metadata.txt']), 'string');
-  if (process.platform !== 'win32') {
+  // Only a case-sensitive filesystem can hold .GIT as a directory distinct from .git (macOS defaults to case-insensitive).
+  if (process.platform !== 'win32' && !fs.existsSync(path.join(root, '.GIT'))) {
     fs.mkdirSync(path.join(root, '.GIT'));
     assert.equal(typeof codeSnapshot(root, ['.GIT']), 'string');
   }
