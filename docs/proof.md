@@ -76,6 +76,7 @@ changed), `stale` (the criterion changed after sealing), `unsealed`.
 | Rule | Severity | Example |
 |---|---|---|
 | `hollow-pass` | high | A test file still passes after the gate changes it so that it must fail |
+| `vacuous-tests` | high | With `--mutate`, a passing criterion's tests killed 0 of the changed-line mutants |
 | `assertion-patched` | high | `assert.equal = () => {}` in production code |
 | `gate-workflow-changed` | high (medium for the first setup) | A change to a workflow that runs the gate or can read its secrets |
 | `test-skip-added` | high | `it.skip(`, `@pytest.mark.xfail`, `skipif(True` |
@@ -98,11 +99,18 @@ changed), `stale` (the criterion changed after sealing), `unsealed`.
 | `test-config-changed`, `snapshot-updated` | medium | Loosened thresholds, rewritten snapshots |
 | `author-not-independent` | medium | Tests sealed by the same role or model that runs the gate |
 | `holdout-in-workspace`, `tests-modified-workspace` | medium | Weak holdout storage; tests that write into the repo |
+| `mutants-survived` | medium | With `--mutate`, some changed-line mutants survived (lists file, line, and operator) |
 | `test-skip-conditional` | info | `skipif(os.name == "nt")`, usually a platform guard |
 | `control-run-missing` | info | Control runs do not support this file or command, or gave no clear result |
 | `passed-before-change` | info | The tests already passed when they were sealed, so they do not show that the change was needed |
 
 By default the gate fails on **high**. Use `--fail-on medium` for a stricter gate.
+
+## Importing specs, diff-scoped mutation, and signed approvals
+
+- **Spec import:** `aigile-proof spec import <file-or-dir> [--from auto|spec-kit|openspec|kiro|markdown] [--merge]` converts GitHub Spec Kit (`FR-NNN`, Given/When/Then scenarios), OpenSpec (`### Requirement` / `#### Scenario`), AWS Kiro (EARS `SHALL` requirements), or Markdown checklists into `.aigile-proof/spec.yaml` with `source` line locators. `--merge` preserves existing sealed test bindings.
+- **Diff-scoped mutation (`--mutate`):** `aigile-proof gate --mutate [--max-mutants 12]` mutates only changed JS/TS/Python production lines and runs each passing criterion's tests against every mutant (restoring original bytes unconditionally). Killing 0 mutants raises `vacuous-tests` (`high`); partial survival raises `mutants-survived` (`medium`).
+- **Cryptographic human sign-off & risk acknowledgement:** Generate an Ed25519 key pair with `aigile-proof keygen --out ~/.keys/proof.priv --pub .aigile-proof/approvers/mark.pub`, approve with `aigile-proof approve --by "Mark" --sign-key ~/.keys/proof.priv`, and verify end-to-end with `aigile-proof verify --require-signed`. When evidence carries medium/high risk findings (such as `resealed`, `mutants-survived`, `control-runs-off`, or `author-not-independent`), `approve` requires explicit `--ack-risks` and embeds the acknowledged risk list inside the signed payload.
 
 ## Audit an existing repository
 
@@ -153,5 +161,10 @@ severity, and the runner.
   among many, can still get a pass. Judging the result outside the tested process is not built.
 - Holdout tests are only hidden if the agent cannot read where they are stored.
 - `approve` refuses to run where it detects an AI agent session (for example `CLAUDECODE` or
-  `CODEX_SANDBOX`), but it cannot prove that a person typed the command.
+  `CODEX_SANDBOX`). Unsigned approvals cannot prove a person typed the command; use Ed25519
+  signing (`--sign-key` with authorized public keys in `.aigile-proof/approvers/`) when
+  cryptographic human sign-off is required.
+- Diff-scoped mutation (`--mutate`) uses regex-based single-site operators on changed
+  JS/TS/Python lines (capped at `--max-mutants`, default 12); it is a fast smoke-test detector,
+  not a full AST mutation suite like Stryker or mutmut.
 - AIgile Proof has not yet been evaluated in a controlled study.

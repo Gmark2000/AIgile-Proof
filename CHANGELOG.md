@@ -24,6 +24,16 @@ All notable changes to this project are documented here. The format follows
   starts, and use the proof gate's decision as the result.
 - `CITATION.cff` at the repository root, and bundled `LICENSE`, `NOTICE`, and
   `THIRD_PARTY_NOTICES.md` inside the standalone `plugin/` and `copilot-plugin/` directories.
+- Universal spec importer (`aigile-proof spec import <path> --from auto|spec-kit|openspec|kiro|markdown [--merge]`)
+  preserving `source` line locators and existing sealed bindings on merge.
+- Diff-scoped per-criterion mutation checking (`aigile-proof gate --mutate [--max-mutants 12]`)
+  for changed JS/TS/Python production lines, emitting `vacuous-tests` (`high`) and
+  `mutants-survived` (`medium`).
+- Cryptographic Ed25519 human sign-off (`aigile-proof keygen`, `approve --sign-key`, `verify --require-signed`)
+  and anti-rubber-stamp risk acknowledgement (`--ack-risks`).
+- Proof-bound deterministic workflows (`guard: proof-pass`, `requireSignedProof: true`) and the
+  bundled `proof-delivery` template that blocks QA advancement without a live working-tree-matched
+  `PASS` and blocks draft PR publication without an Ed25519-signed human approval.
 
 ### Changed
 - `seal` runs the tests once and records whether they already passed.

@@ -265,10 +265,12 @@ After installation you can use:
 | `npx aigile-proof status` | Show installed version, agents, agent count, skills, MCP info |
 | `npx aigile-proof doctor` | Check manifest file hashes, installed agents, MCP configs, and workflows |
 | `npx aigile-proof list:agents` | List installed agent IDs |
-| `npx aigile-proof spec init` / `spec check` | Create or validate `.aigile-proof/spec.yaml` |
+| `npx aigile-proof spec init` / `spec import` / `spec check` | Create, import (Spec Kit, OpenSpec, Kiro, Markdown), or validate `.aigile-proof/spec.yaml` |
 | `npx aigile-proof seal` | Hash-lock each criterion's tests (test author; `--holdout <dir>`, `--reseal --reason`) |
-| `npx aigile-proof gate` | Run the proof gate and write evidence (exit 0 PASS, 1 FAIL, 2 INCOMPLETE) |
-| `npx aigile-proof approve --by "<name>"` | A person approves the latest PASS |
+| `npx aigile-proof gate` | Run the proof gate (`--holdout`, `--mutate`, `--trusted-base`) and write evidence (exit 0 PASS, 1 FAIL, 2 INCOMPLETE) |
+| `npx aigile-proof keygen --out <priv> --pub <pub>` | Generate an Ed25519 key pair (`0600` private key) for cryptographic human sign-off |
+| `npx aigile-proof approve --by "<name>"` | A person approves the latest PASS (`--sign-key <priv>`, `--ack-risks` when risk findings exist) |
+| `npx aigile-proof verify` | Verify event log chain, latest PASS digest, working tree, and Ed25519 signatures (`--require-signed`) |
 | `npx aigile-proof evidence` | Print the latest evidence report |
 | `npx aigile-proof holdout pack <dir>` | Pack holdout tests into one value for the CI secret `AIGILE_PROOF_HOLDOUT` |
 | `npx aigile-proof ci init` | Write `.github/workflows/aigile-proof.yml` |

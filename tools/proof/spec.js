@@ -22,7 +22,7 @@ function pathList(value, label) {
 }
 
 export function validateSpec(value) {
-  keys(value, ['version', 'title', 'test_command', 'timeout_seconds', 'require_independent_author', 'control_runs', 'criteria'], 'spec');
+  keys(value, ['version', 'title', 'test_command', 'timeout_seconds', 'require_independent_author', 'control_runs', 'mutate', 'criteria'], 'spec');
   insist(value.version === 1, 'spec.version must be 1');
   if (value.title !== undefined) text(value.title, 'spec.title');
   text(value.test_command, 'spec.test_command');
@@ -30,6 +30,7 @@ export function validateSpec(value) {
   insist(Number.isInteger(timeout) && timeout >= 1 && timeout <= 86400, 'spec.timeout_seconds must be an integer from 1 to 86400');
   insist(value.require_independent_author === undefined || typeof value.require_independent_author === 'boolean', 'spec.require_independent_author must be true or false');
   insist(value.control_runs === undefined || typeof value.control_runs === 'boolean', 'spec.control_runs must be true or false');
+  insist(value.mutate === undefined || typeof value.mutate === 'boolean', 'spec.mutate must be true or false');
   insist(Array.isArray(value.criteria) && value.criteria.length >= 1 && value.criteria.length <= 500, 'spec.criteria must list 1 to 500 criteria');
   const ids = new Set();
   const criteria = value.criteria.map((criterion, index) => {
@@ -56,6 +57,7 @@ export function validateSpec(value) {
     timeout_seconds: timeout,
     require_independent_author: value.require_independent_author ?? true,
     control_runs: value.control_runs ?? true,
+    mutate: value.mutate ?? false,
     criteria,
   };
 }

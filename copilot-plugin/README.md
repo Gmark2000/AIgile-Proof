@@ -1,6 +1,6 @@
 # AIgile Proof — GitHub Copilot plugin
 
-18 specialist agents and 71 skills for GitHub Copilot CLI (and other hosts that read Copilot plugins).
+18 specialist agents and 72 skills for GitHub Copilot CLI (and other hosts that read Copilot plugins).
 
 ## Install
 

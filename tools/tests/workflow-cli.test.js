@@ -243,7 +243,7 @@ test('CLI workflow list graph scaffold-result and doctor inspect bundled templat
   const root = fixture(context);
   write(root, 'src/index.js', 'export const ok = true;\n');
   const listing = command(root, ['workflow', 'list', '--host', 'copilot']);
-  assert.deepEqual(listing.bundled.map(item => item.id), ['bug-resolve', 'feature-delivery', 'pr-quality-gate', 'security-remediation']);
+  assert.deepEqual(listing.bundled.map(item => item.id), ['bug-resolve', 'feature-delivery', 'pr-quality-gate', 'proof-delivery', 'security-remediation']);
   assert.ok(listing.bundled.every(item => item.valid));
   const graph = command(root, ['workflow', 'graph', 'feature-delivery']);
   assert.equal(graph.id, 'feature-delivery');
@@ -265,5 +265,5 @@ test('CLI workflow list graph scaffold-result and doctor inspect bundled templat
   const doctor = command(root, ['doctor', '--strict']);
   assert.equal(doctor.healthy, true);
   assert.equal(doctor.workflows.activeRuns, 1);
-  assert.deepEqual(doctor.workflows.bundledTemplates, ['bug-resolve', 'feature-delivery', 'pr-quality-gate', 'security-remediation']);
+  assert.deepEqual(doctor.workflows.bundledTemplates, ['bug-resolve', 'feature-delivery', 'pr-quality-gate', 'proof-delivery', 'security-remediation']);
 });

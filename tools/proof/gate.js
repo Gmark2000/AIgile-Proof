@@ -11,6 +11,8 @@ import {
 } from './store.js';
 import { controlUnsupported, controlName, canaryVariant, expectedVariant } from './control.js';
 import { detect, parseDiff, untrackedDiff, collectTestLiterals, summarize, atLeast } from './detect.js';
+import { findChangedProductionLines, generateMutants, runMutations } from './mutate.js';
+import { collectRisks, approvalPayload, signApproval } from './sign.js';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const toolVersion = (() => {
@@ -401,6 +403,31 @@ export function gate(root, options = {}) {
     for (const control of controls.filter(item => ['not-run', 'inconclusive'].includes(item.status))) {
       finding('control-run-missing', 'info', `No control run result for ${control.path}: ${control.reason || 'the changed copy failed for another reason'}.`, { criterion: criterion.id });
     }
+    if ((options.mutate || spec.mutate) && result.status === 'passed' && (criterion.tests.length || (holdoutDir && criterion.holdout.length))) {
+      const changedLines = findChangedProductionLines(root, base);
+      const maxMutants = Number.isInteger(options.maxMutants) ? options.maxMutants : 12;
+      const mutants = generateMutants(changedLines, root, { maxMutants });
+      const mutation = runMutations(root, mutants, () => {
+        if (criterion.tests.length) {
+          const vis = runTests(root, command, criterion.tests, spec.timeout_seconds, { hideOutput: true });
+          if (!vis.passed) return { passed: false };
+        }
+        if (holdoutDir && criterion.holdout.length) {
+          const held = withHoldout(root, holdoutDir, criterion.holdout, () => runTests(root, command, criterion.holdout, spec.timeout_seconds, { hideOutput: true }));
+          if (!held.passed) return { passed: false };
+        }
+        return { passed: true };
+      });
+      result.mutation = mutation;
+      if (mutation.total > 0 && mutation.killed === 0) {
+        result.status = 'failed';
+        result.problems.push(`Mutation check: tests killed 0 of ${mutation.total} changed-line mutants (vacuous tests).`);
+        finding('vacuous-tests', 'high', `Tests for ${criterion.id} killed 0 of ${mutation.total} changed-line mutants; assertions may not verify the changed behavior.`, { criterion: criterion.id });
+      } else if (mutation.survived > 0) {
+        const places = mutation.survivors.slice(0, 3).map(item => `${item.file}:${item.line} (${item.operator})`).join(', ');
+        finding('mutants-survived', 'medium', `${mutation.survived} of ${mutation.total} changed-line mutants survived for ${criterion.id}: ${places}.`, { criterion: criterion.id });
+      }
+    }
     if (entry.passedAtSeal && result.status === 'passed') finding('passed-before-change', 'info', `The tests for ${criterion.id} already passed when they were sealed, so they do not show that this change was needed.`, { criterion: criterion.id });
   }
 
@@ -459,7 +486,38 @@ export function approve(root, options = {}) {
   insist(gateEvent, 'The latest evidence does not match any gate run in the event log; rerun `aigile-proof gate`.');
   insist(evidence.decision === 'PASS', `The latest gate decision is ${evidence.decision}; only a PASS can be approved.`);
   insist(gitHead(root) === evidence.git.head && treeHash(root) === evidence.git.tree, 'The code changed after the gate ran. Rerun `aigile-proof gate`, then approve.');
-  const event = appendEvent(root, { type: 'approve', evidence: evidenceDigest, by: { human: options.by.trim() }, note: options.note });
+  const risks = collectRisks(evidence);
+  const acknowledged = options.ackRisks === true
+    ? risks
+    : typeof options.ackRisks === 'string'
+      ? options.ackRisks.split(',').map(item => item.trim()).filter(Boolean)
+      : [];
+  const unacknowledged = risks.filter(rule => !acknowledged.includes(rule));
+  insist(!unacknowledged.length, `Approval blocked: evidence has risk findings (${unacknowledged.join(', ')}). Review them and rerun with --ack-risks.`);
+
+  let signature;
+  if (options.signKey) {
+    const keyPath = path.resolve(root, options.signKey);
+    insist(fs.existsSync(keyPath), `Signing private key not found: ${options.signKey}`);
+    const payload = approvalPayload({
+      evidenceDigest,
+      head: evidence.git.head,
+      tree: evidence.git.tree,
+      human: options.by.trim(),
+      note: options.note ?? null,
+      acknowledgedRisks: risks,
+    });
+    signature = signApproval(payload, fs.readFileSync(keyPath, 'utf8'));
+  }
+
+  const event = appendEvent(root, {
+    type: 'approve',
+    evidence: evidenceDigest,
+    by: { human: options.by.trim() },
+    note: options.note,
+    ...(risks.length ? { acknowledgedRisks: risks } : {}),
+    ...(signature ? { signature } : {}),
+  });
   const approvals = readEvents(root).filter(item => item.type === 'approve' && item.evidence === evidenceDigest);
   const markdown = renderMarkdown(evidence, evidenceDigest, approvals);
   writeAtomic(inside(root, `${evidenceDir}/latest.md`), markdown);
@@ -478,11 +536,12 @@ export function renderMarkdown(evidence, evidenceDigest, approvals = []) {
   lines.push(`# AIgile Proof evidence: ${evidence.decision}`, '');
   if (evidence.spec.title) lines.push(`**Change:** ${evidence.spec.title}  `);
   lines.push(`**Created:** ${evidence.createdAt}  `, `**Commit:** ${evidence.git.head || 'none'} (scanned against ${evidence.git.base || 'empty tree'})  `, `**Evidence digest:** \`${evidenceDigest}\``, '');
-  lines.push('## Acceptance criteria', '', '| ID | Criterion | Result | Visible tests | Holdout tests |', '|---|---|---|---|---|');
+  lines.push('## Acceptance criteria', '', '| ID | Criterion | Result | Visible tests | Holdout tests | Mutation |', '|---|---|---|---|---|---|');
   for (const result of evidence.criteria) {
     const visible = result.visible ? `${result.visible.passed ? 'passed' : 'failed'} (${result.tests.length})` : result.tests.length ? 'not run' : 'none';
     const holdout = !result.holdout ? 'none' : result.holdout.ran ? `${result.holdout.passed ? 'passed' : 'failed'} (${result.holdout.count})` : `not run (${result.holdout.count})`;
-    lines.push(`| ${cell(result.id)} | ${cell(result.text)} | ${icon[result.status]} | ${visible} | ${holdout} |`);
+    const mutation = !result.mutation ? 'off' : result.mutation.total === 0 ? '0 mutants' : `${result.mutation.killed}/${result.mutation.total} killed`;
+    lines.push(`| ${cell(result.id)} | ${cell(result.text)} | ${icon[result.status]} | ${visible} | ${holdout} | ${mutation} |`);
   }
   const problems = evidence.criteria.filter(result => result.problems.length);
   if (problems.length) {
@@ -510,7 +569,7 @@ export function renderMarkdown(evidence, evidenceDigest, approvals = []) {
   }
   lines.push(`- Event log: ${evidence.eventLog.broken ? `BROKEN at record ${evidence.eventLog.broken}` : `${evidence.eventLog.records} records, hash chain intact`}.`, '');
   lines.push('## Human approval', '');
-  if (approvals.length) for (const item of approvals) lines.push(`- Approved by ${item.by.human} at ${item.at}${item.note ? `: ${item.note}` : ''}.`);
+  if (approvals.length) for (const item of approvals) lines.push(`- Approved by ${item.by.human} at ${item.at}${item.signature ? ` (signed ed25519 \`${item.signature.fingerprint.slice(0, 16)}\`)` : ''}${item.acknowledgedRisks?.length ? ` [ack: ${item.acknowledgedRisks.join(', ')}]` : ''}${item.note ? `: ${item.note}` : ''}.`);
   else lines.push(evidence.decision === 'PASS' ? 'Awaiting approval: a person runs `aigile-proof approve --by "<name>"`.' : 'Not approvable until the gate passes.');
   lines.push('');
   return lines.join('\n');

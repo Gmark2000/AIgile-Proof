@@ -3544,7 +3544,7 @@ else if (cmd === 'workflow') {
     console.log(JSON.stringify(workflowCommand(process.cwd(), process.argv.slice(3)), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-else if (['spec', 'seal', 'gate', 'approve', 'evidence', 'audit', 'holdout', 'ci'].includes(cmd)) {
+else if (['spec', 'seal', 'gate', 'approve', 'verify', 'keygen', 'evidence', 'audit', 'holdout', 'ci'].includes(cmd)) {
   const { proofCommand, proofHelp } = await import('./proof/command.js');
   const rest = process.argv.slice(3);
   if (rest.includes('--help') || rest.includes('-h')) console.log(proofHelp);
