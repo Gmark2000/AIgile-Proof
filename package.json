@@ -12,6 +12,7 @@
     "node": ">=18"
   },
   "scripts": {
+    "pretest": "node tools/cli.js bundle",
     "test": "node --test tools/tests/*.test.js",
     "sync:clients": "node tools/sync-client-assets.js --write",
     "check:clients": "node tools/sync-client-assets.js",
@@ -547,6 +548,7 @@
     "tools/postinstall.js",
     "tools/proof/audit.js",
     "tools/proof/command.js",
+    "tools/proof/control.js",
     "tools/proof/detect.js",
     "tools/proof/gate.js",
     "tools/proof/github.js",

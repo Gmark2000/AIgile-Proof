@@ -3,11 +3,12 @@
 The action reruns the proof gate on every pull request. CI is where the result counts:
 
 - It uses the gate code from the action itself, not from the pull request, so the change
-  cannot alter the checker.
+  cannot alter the checker. It can alter the workflow file that calls the checker, so protect
+  that file (step 5).
 - Holdout tests come from a repository secret and exist on the runner only while the gate runs.
 - With `trusted-base`, it compares the proof state with the target branch, which the pull
-  request cannot edit. A rewritten event log fails the gate (`history-rewritten`), and any
-  reseal inside the pull request is reported (`resealed-in-change`) for a person to check.
+  request cannot edit. A rewritten event log fails the gate (`history-rewritten`), and so does a
+  change to sealed criteria (`resealed-in-change`) until a person accepts it.
 - It posts the evidence as a pull request comment and the job summary, uploads it as an
   artifact, and can sign it as a GitHub artifact attestation.
 
@@ -37,6 +38,19 @@ The action reruns the proof gate on every pull request. CI is where the result c
 
 4. Make the `AIgile Proof` check required in your branch protection rules.
 
+5. Protect the workflow. GitHub runs a `pull_request` workflow from the pull request's merge
+   commit, so a change in the same repository can edit or empty it. Add `.github/` to
+   `CODEOWNERS` and require a code owner review, or run the gate as a required workflow from an
+   organisation ruleset. The gate reports edits it sees (`gate-workflow-changed`), but a
+   workflow that no longer runs the gate cannot report anything.
+
+## Change sealed tests on purpose
+
+A pull request that changes or removes sealed criteria fails. After a person has checked that
+the tests were not weakened, they add the label `reseal-approved`. The generated workflow passes
+this to the action as `allow-reseal`, and the evidence still shows the reseal. Anyone who can add
+labels can do this, so do not give agents that permission.
+
 ## Example
 
 ```yaml
@@ -58,6 +72,7 @@ jobs:
         with:
           holdout-archive: ${{ secrets.AIGILE_PROOF_HOLDOUT }}
           trusted-base: ${{ github.event.pull_request.base.sha }}
+          allow-reseal: ${{ contains(github.event.pull_request.labels.*.name, 'reseal-approved') }}
           comment: true
           attest: true
 ```
@@ -71,6 +86,7 @@ jobs:
 | `trusted-base` | | Commit to compare proof state with, usually the pull request base |
 | `base` | trusted base, then the seal commit | Commit to scan the change against |
 | `fail-on` | `high` | Lowest finding severity that fails the gate |
+| `allow-reseal` | `false` | A person has checked the changed sealed criteria; report them without failing |
 | `allow-incomplete` | `false` | Pass the step when holdout tests could not run |
 | `comment` | `true` | Post or update one evidence comment on the pull request |
 | `attest` | `false` | Sign the evidence with `actions/attest` |
@@ -105,7 +121,7 @@ Enterprise Cloud.
 - While the holdout tests run, the code under test runs too and could in principle read
   them. The action removes them right after the gate. This protects against an agent seeing
   the tests while it writes the code; it does not make a deliberately malicious pull request
-  safe to run with secrets.
+  safe to run with secrets. Control runs catch code that takes its answers from the test file.
 - Third-party actions are pinned to full commit SHAs.
 
 ## Status

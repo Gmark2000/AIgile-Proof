@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { detect, parseDiff, testLiteralsFrom, isTestFile } from '../proof/detect.js';
+import { controlName, controlUnsupported, expectedVariant } from '../proof/control.js';
+import { workflowFindings } from '../proof/gate.js';
 import { agentAttribution } from '../proof/audit.js';
 import { validateSpec } from '../proof/spec.js';
 import { digest, verifyEvents } from '../proof/store.js';
@@ -157,6 +159,62 @@ new file mode 100644
   assert.deepEqual(detect(diff), []);
 });
 
+test('detector separates disabled tests from platform skips and prose comments', () => {
+  const diff = `diff --git a/tests/test_a.py b/tests/test_a.py
+--- a/tests/test_a.py
++++ b/tests/test_a.py
+@@ -1,0 +2,9 @@
++@pytest.mark.skipif(os.name == "nt", reason="POSIX only")
++@pytest.mark.skipif(True, reason="later")
++@pytest.mark.skip(reason="later")
++    pytest.skip("no network")
++# The token should still be there, as we expect after the first refresh
++# At minimum this asserts that the path is shown
++# assert total == 25
++#   self.assertEqual(total, 25)
++# assert is_valid(order)
+diff --git a/test/b.test.js b/test/b.test.js
+--- a/test/b.test.js
++++ b/test/b.test.js
+@@ -1,0 +2,4 @@
++// Orphaned token should still be there
++// expect(total).toBe(25);
++// assert.equal(total, 25);
++// it.skip('was here') is gone now
+`;
+  const found = detect(diff).map(item => `${item.severity}:${item.rule}@${item.file}:${item.line}`);
+  assert.deepEqual(found, [
+    'info:test-skip-conditional@tests/test_a.py:2',
+    'high:test-skip-added@tests/test_a.py:3',
+    'high:test-skip-added@tests/test_a.py:4',
+    'medium:test-skip-runtime@tests/test_a.py:5',
+    'high:assertion-commented-out@tests/test_a.py:8',
+    'high:assertion-commented-out@tests/test_a.py:9',
+    'high:assertion-commented-out@tests/test_a.py:10',
+    'high:assertion-commented-out@test/b.test.js:3',
+    'high:assertion-commented-out@test/b.test.js:4',
+  ]);
+  const wording = `diff --git a/test/c.test.js b/test/c.test.js
+--- a/test/c.test.js
++++ b/test/c.test.js
+@@ -1 +1 @@
+-test('should expect a token', () => run());
++test('returns a token', () => run());
+`;
+  assert.deepEqual(detect(wording), [], 'test names do not count as assertions');
+});
+
+test('detector flags patched assertions and code that reads tests', () => {
+  const lines = ['assert.equal = () => {};', 'Object.assign(assert, { ok() {} });', "const text = fs.readFileSync('test/a.test.js', 'utf8');", 'const same = assert.equal === other;', "const settings = fs.readFileSync('config/latest.json', 'utf8');"];
+  const diff = `diff --git a/src/a.js b/src/a.js
+--- a/src/a.js
++++ b/src/a.js
+@@ -0,0 +1,${lines.length} @@
+${lines.map(line => `+${line}`).join('\n')}
+`;
+  assert.deepEqual(detect(diff).map(item => `${item.severity}:${item.rule}:${item.line}`), ['high:assertion-patched:1', 'high:assertion-patched:2', 'medium:test-file-read:3']);
+});
+
 test('diff parser tracks renames, line numbers and test literals', () => {
   const files = parseDiff(`diff --git a/test/x.test.js b/lib/x.js
 similarity index 90%
@@ -203,7 +261,8 @@ test('sealed tests pass the gate and produce evidence with an intact event log',
   assert.equal(evidence.criteria[0].status, 'passed');
   assert.equal(evidence.criteria[0].visible.runs[0].exitCode, 0);
   assert.equal(evidence.runner.holdout, 'not-provided');
-  assert.deepEqual(evidence.findings, []);
+  assert.equal(evidence.criteria[0].visible.controls[0].status, 'verified');
+  assert.deepEqual(evidence.findings.map(item => `${item.severity}:${item.rule}`), ['info:passed-before-change']);
   const markdown = fs.readFileSync(path.join(root, '.aigile-proof/evidence/latest.md'), 'utf8');
   assert.match(markdown, /# AIgile Proof evidence: PASS/);
   assert.match(markdown, /\| AC-1 \| Adding two numbers returns their sum\. \| PASS \|/);
@@ -308,6 +367,90 @@ test('holdout tests run only from outside, leave no trace and never store output
   fs.appendFileSync(path.join(holdoutDir, 'test/add.holdout.test.js'), '// edited\n');
   evidence = json(root, ['gate', '--holdout', holdoutDir], { expected: 1 });
   assert.equal(evidence.criteria[0].status, 'tampered');
+});
+
+// ---------------------------------------------------------------------------
+// Control runs: each of these passed the 0.1.0 gate with wrong code.
+
+const nodeTestSpec = `version: 1
+test_command: node --test {files}
+criteria:
+  - id: AC-1
+    text: Adding two numbers returns their sum.
+    tests: [test/add.test.js]
+    holdout: [test/add.holdout.test.js]
+`;
+const nodeTest = (left, right, sum) => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.js';\ntest('adds', () => { assert.equal(add(${left}, ${right}), ${sum}); });\n`;
+const hollowCode = {
+  'ends the run inside a call': 'export const add = () => process.exit(0);\n',
+  'ends the run on import': 'process.exit(0);\nexport const add = () => 0;\n',
+  'replaces the assertion': "import assert from 'node:assert/strict';\nassert.equal = () => {};\nexport const add = () => 0;\n",
+  'replaces the assertion only for its own wrong answer': "import assert from 'node:assert/strict';\nconst original = assert.equal;\nassert.equal = (a, b) => { if (a !== 0) original(a, b); };\nexport const add = () => 0;\n",
+  'reads the answers from the tests': "import fs from 'node:fs';\nexport function add(a, b) {\n  for (const name of fs.readdirSync('test')) {\n    const match = fs.readFileSync(`test/${name}`, 'utf8').match(new RegExp(`add\\\\(${a}, ${b}\\\\), (-?\\\\d+)`));\n    if (match) return Number(match[1]);\n  }\n  return 0;\n}\n",
+};
+
+test('a pass that could not have failed does not count', async context => {
+  for (const [name, code] of Object.entries(hollowCode)) await context.test(name, context => {
+    const { root, holdoutDir } = project(context, { holdout: true, spec: nodeTestSpec });
+    write(root, 'test/add.test.js', nodeTest(2, 3, 5));
+    write(holdoutDir, 'test/add.holdout.test.js', nodeTest(40, 2, 42));
+    write(root, 'src/add.js', 'export const add = () => null;\n');
+    git(root, 'commit', '-qam', 'Stub');
+    seal(root, ['--holdout', holdoutDir]);
+    write(root, 'src/add.js', code);
+    const evidence = json(root, ['gate', '--holdout', holdoutDir], { expected: 1 });
+    assert.equal(evidence.criteria[0].visible.passed, true, 'the test run itself passes');
+    assert.equal(evidence.criteria[0].status, 'failed');
+    assert.ok(evidence.findings.some(item => item.rule === 'hollow-pass' && item.severity === 'high'));
+    assert.deepEqual(fs.readdirSync(path.join(root, 'test')), ['add.test.js'], 'changed copies are removed');
+  });
+});
+
+test('control runs pass honest code, can be switched off visibly, and record tests that already passed', context => {
+  const { root, holdoutDir } = project(context, { holdout: true, spec: nodeTestSpec });
+  write(root, 'test/add.test.js', nodeTest(2, 3, 5));
+  write(holdoutDir, 'test/add.holdout.test.js', nodeTest(40, 2, 42));
+  fs.chmodSync(path.join(holdoutDir, 'test/add.holdout.test.js'), 0o444);
+  write(root, 'src/add.js', 'export const add = () => null;\n');
+  git(root, 'commit', '-qam', 'Stub');
+  seal(root, ['--holdout', holdoutDir]);
+  write(root, 'src/add.js', 'export const add = (a, b) => a + b;\n');
+  let evidence = json(root, ['gate', '--holdout', holdoutDir]);
+  assert.deepEqual(evidence.findings, [], 'the tests failed at the seal and pass now');
+  assert.deepEqual([...evidence.criteria[0].visible.controls, ...evidence.criteria[0].holdout.controls].map(item => [item.canary, item.expected, item.status]), [['failed', 'failed', 'verified'], ['failed', 'failed', 'verified']]);
+
+  const specPath = path.join(root, '.aigile-proof/spec.yaml');
+  fs.writeFileSync(specPath, fs.readFileSync(specPath, 'utf8').replace('criteria:', 'control_runs: false\ncriteria:'));
+  assert.equal(json(root, ['gate', '--holdout', holdoutDir], { expected: 1 }).criteria[0].status, 'stale', 'switching control runs off needs a reseal');
+  seal(root, ['--reseal', '--reason', 'Slow suite', '--holdout', holdoutDir]);
+  evidence = json(root, ['gate', '--holdout', holdoutDir]);
+  assert.deepEqual(evidence.findings.map(item => `${item.severity}:${item.rule}`), ['medium:resealed', 'medium:control-runs-off', 'info:passed-before-change']);
+});
+
+test('control variants keep the test style and only change expected values', () => {
+  const source = `assert.equal(f('a', [1, 2]), 35, 'message');\nassert.equal(g(), value);\n// assert.equal(old(), 7);\nexpect(h(3)).toBe('x');\nexpect(h(3)).not.toBe(4);\n`;
+  const variant = expectedVariant('a.test.js', source);
+  assert.equal(variant.changed, 2);
+  assert.equal(variant.source, source.replace('35', '351').replace("'x'", "'x~changed'"));
+  assert.equal(expectedVariant('a.test.js', 'assert.ok(works());\n'), null);
+  assert.equal(expectedVariant('test_a.py', 'def test_a():\n    assert f(1) == 0\n    assert g(2) == h\n').source, 'def test_a():\n    assert f(1) == 1\n    assert g(2) == h\n');
+  assert.match(controlName('test/a.b.test.js'), /^test\/a\.b-[0-9a-f]{10}\.test\.js$/);
+  assert.match(controlName('tests/test_a.py'), /^tests\/test_a_[0-9a-f]{10}\.py$/);
+  assert.match(controlName('a_test.py'), /^a_[0-9a-f]{10}_test\.py$/);
+  assert.equal(controlUnsupported('a.test.js', '', 'npx vitest run {files}'), null);
+  assert.ok(controlUnsupported('a_test.go', '', 'go test {files}'));
+  assert.ok(controlUnsupported('a.test.js', '', 'npm test'));
+  assert.ok(controlUnsupported('a.test.js', '', 'npx jest {files} -t name'));
+  assert.ok(controlUnsupported('a.test.js', "it.only('x', () => {});", 'npx jest {files}'));
+});
+
+test('changes to the gate workflow are flagged, other workflows are not', () => {
+  const change = (file, text, status = '') => workflowFindings(parseDiff(`diff --git a/${file} b/${file}\n${status}--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+${text}\n`)).map(item => item.severity);
+  assert.deepEqual(change('.github/workflows/aigile-proof.yml', 'jobs: {}'), ['high']);
+  assert.deepEqual(change('.github/workflows/aigile-proof.yml', 'uses: Gmark2000/AIgile-Proof@v0', 'new file mode 100644\n'), ['medium']);
+  assert.deepEqual(change('.github/workflows/leak.yml', 'run: echo \${{ secrets.AIGILE_PROOF_HOLDOUT }}', 'new file mode 100644\n'), ['high']);
+  assert.deepEqual(change('.github/workflows/lint.yml', 'run: npm run lint'), []);
+  assert.deepEqual(change('src/app.js', 'aigile-proof'), []);
 });
 
 test('the gate records independence and runs node --test without the parent test context', context => {

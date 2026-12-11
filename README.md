@@ -1,15 +1,17 @@
 # AIgile Proof
 
-AIgile Proof runs a role-based agile team of AI agents inside your coding assistant and proves their work against the acceptance criteria, with tests the implementing agent cannot quietly edit, skip or see in advance.
+AIgile Proof runs a role-based agile team of AI agents inside your coding assistant and proves their work against the acceptance criteria, with sealed tests and hidden tests written by a different agent.
 
-- **Proof gate.** Each acceptance criterion gets a stable ID and tests written before the code by a different role. `aigile-proof seal` hash-locks them; holdout tests live outside the repository and run only inside the gate. The gate scans the change for known test-gaming patterns (skipped or weakened tests, test-runner detection, hard-coded expected values) and writes an evidence report that a person approves. See [docs/proof.md](docs/proof.md).
-- **CI that the change cannot edit.** The GitHub Action (`npx aigile-proof ci init`) reruns the gate on each pull request with holdout tests from a secret, compares the proof state with the target branch, comments the evidence on the pull request and can sign it. See [docs/github-action.md](docs/github-action.md).
+- **Proof gate.** Each acceptance criterion gets a stable ID and tests written before the code by a different role. `aigile-proof seal` hash-locks them; holdout tests live outside the repository and run only inside the gate. After a pass, the gate changes each test so that it must fail and runs it again, so code that ends the run early or disables the assertions does not count. It scans the change for known test-gaming patterns (skipped or weakened tests, test-runner detection, hard-coded expected values) and writes an evidence report that a person approves. See [docs/proof.md](docs/proof.md).
+- **Proof in CI.** The GitHub Action (`npx aigile-proof ci init`) reruns the gate on each pull request with holdout tests from a secret, compares the proof state with the target branch, comments the evidence on the pull request and can sign it. Protect the workflow file with a code owner review, because a pull request can edit it. See [docs/github-action.md](docs/github-action.md).
 - **Audit in two minutes.** `npx aigile-proof audit --last 100` scans any repository's recent commits for those patterns, with no setup.
-- **Agent team.** Analyst, Architect, PM, PO, SM, Dev, React Engineer, DevOps, Security, QA, Automation Tester, UX and UI experts, Code Tour, plus two orchestrators: autonomous, and human-in-the-loop.
+- **Agent team.** Analyst, Architect, PM, PO, SM, Dev, React Engineer, DevOps, Security, QA, Automation Tester, UX and UI experts, Code Tour, plus two orchestrators: autonomous, and human-in-the-loop. Both have QA seal the tests before the developer starts, and treat the gate's decision, not a worker's report, as the result.
 - **Deterministic gate.** A local scheduler, not an LLM, decides whether a step may advance. It freezes workflow definitions and inputs, and binds reviews, QA results and approvals to SHA-256 hashes of the declared files. If a covered file changes, earlier approvals stop counting. QA and DevOps steps cannot change code that was already reviewed, and publishing is limited to a draft pull request that a human approves.
 - **Three hosts from one source.** Claude Code, OpenAI Codex and GitHub Copilot each get native agents, skills and configuration.
 
 **Status: early release.** The proof gate, audit, roles, orchestrators and deterministic workflows work today. The scan matches known patterns, so a clean result is not a guarantee; see the limits in [docs/proof.md](docs/proof.md). AIgile Proof has not yet been evaluated in a controlled study. Next steps are in [ROADMAP.md](ROADMAP.md).
+
+**Related tools.** AIgile Proof is not the only tool in this area. [Swarm Verify](https://github.com/moonrunnerkc/swarm-verify), [Themis](https://github.com/dscherm/themis), [Warrant](https://github.com/mv2a/warrant), [Dark Factory](https://github.com/DUBSOpenHub/dark-factory) and [noskip](https://github.com/DariusHQ/noskip) cover parts of the same problem.
 
 ```bash
 npx aigile-proof spec init                      # acceptance criteria with stable IDs

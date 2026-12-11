@@ -12,7 +12,7 @@ import { commentOnPullRequest, predicateFor, workflowTemplate } from './github.j
 export const proofCommands = ['spec', 'seal', 'gate', 'approve', 'evidence', 'audit', 'holdout', 'ci'];
 
 const valueOptions = new Set(['actor', 'role', 'model', 'holdout', 'reason', 'only', 'base', 'trusted-base', 'fail-on', 'by', 'note', 'last', 'range', 'diff', 'out', 'repo', 'pr', 'archive-env']);
-const booleanOptions = new Set(['json', 'reseal', 'force', 'agent-only']);
+const booleanOptions = new Set(['json', 'reseal', 'allow-reseal', 'force', 'agent-only']);
 
 export function parseOptions(argv) {
   const options = {};
@@ -45,6 +45,7 @@ Proof commands (acceptance evidence that is hard for an agent to fake):
   gate                    Verify seals, run visible and holdout tests, scan the change, write evidence
       --holdout <dir> --base <ref> --fail-on high|medium|info --actor --role --model --json
       --trusted-base <ref>     In CI: check proof state against the target branch (append-only log, reseals)
+      --allow-reseal           A person has checked the reseal in this change; report it without failing
       Exit code: 0 PASS, 1 FAIL, 2 INCOMPLETE (holdout tests not run)
   approve --by "<name>" [--note "..."]   A person approves the latest PASS (refused inside agent sessions)
   evidence [--json]       Print the latest evidence report
@@ -157,7 +158,7 @@ export async function proofCommand(root, command, argv) {
       const filename = path.join(root, '.github', 'workflows', 'aigile-proof.yml');
       insist(!fs.existsSync(filename) || options.force, `${relative} already exists; use --force to overwrite it`);
       writeAtomic(filename, workflowTemplate());
-      print(json ? { created: relative } : `Created ${relative}. Add the secret AIGILE_PROOF_HOLDOUT (see the comments in the file).`, json);
+      print(json ? { created: relative } : `Created ${relative}. Add the secret AIGILE_PROOF_HOLDOUT and protect .github/ with a code owner review (see the comments in the file).`, json);
       return 0;
     }
     if (action === 'comment') {

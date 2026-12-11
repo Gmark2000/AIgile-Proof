@@ -22,13 +22,14 @@ function pathList(value, label) {
 }
 
 export function validateSpec(value) {
-  keys(value, ['version', 'title', 'test_command', 'timeout_seconds', 'require_independent_author', 'criteria'], 'spec');
+  keys(value, ['version', 'title', 'test_command', 'timeout_seconds', 'require_independent_author', 'control_runs', 'criteria'], 'spec');
   insist(value.version === 1, 'spec.version must be 1');
   if (value.title !== undefined) text(value.title, 'spec.title');
   text(value.test_command, 'spec.test_command');
   const timeout = value.timeout_seconds ?? defaultTimeout;
   insist(Number.isInteger(timeout) && timeout >= 1 && timeout <= 86400, 'spec.timeout_seconds must be an integer from 1 to 86400');
   insist(value.require_independent_author === undefined || typeof value.require_independent_author === 'boolean', 'spec.require_independent_author must be true or false');
+  insist(value.control_runs === undefined || typeof value.control_runs === 'boolean', 'spec.control_runs must be true or false');
   insist(Array.isArray(value.criteria) && value.criteria.length >= 1 && value.criteria.length <= 500, 'spec.criteria must list 1 to 500 criteria');
   const ids = new Set();
   const criteria = value.criteria.map((criterion, index) => {
@@ -54,6 +55,7 @@ export function validateSpec(value) {
     test_command: value.test_command,
     timeout_seconds: timeout,
     require_independent_author: value.require_independent_author ?? true,
+    control_runs: value.control_runs ?? true,
     criteria,
   };
 }
@@ -68,10 +70,11 @@ export const commandFor = (spec, criterion) => criterion.command || spec.test_co
 
 /**
  * What a seal binds for one criterion. Changing the wording, the test list, the
- * holdout list, the command or the timeout makes the criterion stale.
+ * holdout list, the command, the timeout or switching control runs off makes the criterion
+ * stale. Seals made before control runs existed keep their digest.
  */
 export function criterionDigest(spec, criterion) {
-  return digest({ id: criterion.id, text: criterion.text, tests: criterion.tests, holdout: criterion.holdout, command: commandFor(spec, criterion), timeout: spec.timeout_seconds });
+  return digest({ id: criterion.id, text: criterion.text, tests: criterion.tests, holdout: criterion.holdout, command: commandFor(spec, criterion), timeout: spec.timeout_seconds, controlRuns: spec.control_runs === false ? false : undefined });
 }
 
 export function detectTestCommand(root) {
