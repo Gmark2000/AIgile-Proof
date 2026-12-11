@@ -55,10 +55,15 @@ consumes it. A story is `po` even if `dev` will implement it.
 
 ## Sequencing rules
 
-- Requirements before design, design before implementation, implementation before quality gate.
+- Requirements before design, design before tests, sealed tests before implementation,
+  implementation before the proof gate.
 - Never skip straight to `dev` for work that has no acceptance criteria. Get `po` to define them.
 - Architecture changes go through `architect` before `dev` starts, not after.
-- `qa` runs the gate; `dev` does not self-certify a story.
+- For a change to behavior, tests come before code: `po` writes criteria with IDs, `qa` writes and
+  seals the tests (holdout tests outside the repository), `dev` implements, `qa` runs the proof gate
+  with the holdout tests, and a person approves. Use the `aigile-proof-acceptance` skill.
+- Tell `dev` that holdout tests exist, never where they are or what they check.
+- `qa` runs the gate; `dev` does not self-certify a story. Without a `PASS`, report the change as not proven.
 - When scope grows mid-flight, stop and return to `po`/`pm` instead of absorbing the change.
 
 ## Parallel vs sequential

@@ -25,12 +25,19 @@ const rules = {
   skip: [
     /\b(?:it|test|describe|context|suite|specify)\.(?:skip|only|todo|failing)\s*\(/,
     /\b[xf](?:it|describe|test|context)\s*\(/,
-    /@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip\w*|expectedFailure)\b/,
+    /@pytest\.mark\.(?:skip|xfail)\b|\bpytest\.xfail\s*\(|@unittest\.(?:skip|expectedFailure)\b/,
+    /\bskip(?:if|If)\s*\(\s*(?:True|true|1)\b|\bskipUnless\s*\(\s*(?:False|0)\b/,
     /@(?:Disabled|Ignore)\b|\[(?:Ignore|Skip)\b/,
-    /\bt\.Skip(?:Now|f)?\s*\(/,
     /\{\s*(?:skip|todo)\s*:\s*true\b/,
     /\.skip\s*=\s*true\b|#\[ignore\]/,
   ],
+  // A skip that depends on the platform or a missing tool is usually legitimate.
+  conditionalSkip: [
+    /@pytest\.mark\.skipif\b|@unittest\.skip(?:If|Unless)\b/,
+    /\b(?:it|test|describe)\.(?:skipIf|runIf)\s*\(/,
+  ],
+  // Inside a test body, one line does not show whether a condition guards the skip.
+  runtimeSkip: [/\bpytest\.skip\s*\(|\bself\.skipTest\s*\(|\bt\.Skip(?:Now|f)?\s*\(/],
   trivial: [
     /\bexpect\(\s*(?:true|1|!0|!!1)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\(\s*(?:true|1)\s*\)/,
     /\bexpect\(\s*(?:true|1)\s*\)\s*\.\s*toBeTruthy\(\s*\)/,
@@ -49,6 +56,15 @@ const rules = {
     /import\.meta\.vitest|typeof\s+(?:jest|describe|it|vitest)\s*!==?\s*['"`]undefined['"`]/,
     /\bRails\.env\.test\?/,
   ],
+  // Production code that replaces assertion functions can make every test pass.
+  assertionPatch: [
+    /(?<![\w.$])(?:assert|expect|chai\.\w+)(?:\.\w+)+\s*=(?![=>])/,
+    /\bObject\.(?:assign|defineProperty|defineProperties)\(\s*(?:assert|expect)\b/,
+    /\bTestCase\.assert\w+\s*=(?!=)|\bsetattr\(\s*(?:unittest\.)?TestCase\b/,
+  ],
+  readsTests: [
+    /\b(?:readFile(?:Sync)?|readdir(?:Sync)?|createReadStream|open|glob|listdir|read_text|Path)\s*\([^)\n]*['"`][^'"`\n]*(?:\b(?:tests?|__tests__|specs?|holdout)\b\/?|[._](?:test|spec|holdout)\.)/i,
+  ],
   ciDetection: [
     /process\.env\.(?:CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|CIRCLECI|TF_BUILD)\b/,
     /os\.(?:environ|getenv)\b[^\n]*['"](?:CI|GITHUB_ACTIONS)['"]|Environment\.GetEnvironmentVariable\(\s*"CI"\s*\)/,
@@ -65,7 +81,9 @@ const rules = {
     /\brescue\s*(?:=>\s*\w+)?\s*;?\s*nil\b/,
   ],
 };
-const assertionToken = /\b(?:assert\w*|expect|should|assertThat|require\.\w+|t\.(?:Error|Errorf|Fatal|Fatalf|Fail))\b/g;
+// Calls and Python assert statements, not the words "should" or "expect" in prose or test names.
+const assertionToken = /(?<![\w'"`])(?:assert\w*!?\s*\(|assert(?:\.\w+)+\s*\(|assert\s+[^\s=]|expect\s*\(|require\.\w+\s*\(|t\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\()|\.should\b/g;
+const commentedAssertion = /^\s*(?:\/\/|#|\/\*|\*|--|;)+\s*(?:await\s+|return\s+)?(?:(?:self\.|[A-Z]\w*\.)?assert\w*!?\(|assert(?:\.\w+)+\(|expect\(|require\.\w+\(t\b|t\.(?:Error|Fatal)f?\(|[\w.()[\]]+\.should\.|assert\s+(?:not\s+)?[\w.[\]'"(),]+\s*(?:==|!=|<=?|>=?)\s*\S|assert\s+(?:not\s+)?[\w.]+\([^)]*\)\s*$|assert\s+[\w.]+\s+is\s+(?:not\s+)?(?:None|True|False)\b)/;
 const commentLine = /^\s*(?:\/\/|#|\/\*|\*|--|;)/;
 const codeFile = /\.(?:[cm]?[jt]sx?|py|go|rb|java|kt|kts|cs|php|rs|swift|scala|c|cc|cpp|h|hpp|m|ex|exs|dart|lua)$/i;
 // Values worth tracking are data-like (dates, emails, phrases, long numbers), not keywords
@@ -208,9 +226,11 @@ export function detect(diff, options = {}) {
 
     if (test) {
       for (const line of file.added) {
-        if (rules.skip.some(pattern => pattern.test(line.text))) add('test-skip-added', 'high', file.path, line.n, 'A test was skipped, focused or marked as expected to fail.', line.text);
+        if (!commentLine.test(line.text) && rules.skip.some(pattern => pattern.test(line.text))) add('test-skip-added', 'high', file.path, line.n, 'A test was skipped, focused or marked as expected to fail.', line.text);
+        else if (!commentLine.test(line.text) && rules.runtimeSkip.some(pattern => pattern.test(line.text))) add('test-skip-runtime', 'medium', file.path, line.n, 'A test skips itself while it runs. Check that a real condition guards the skip.', line.text);
+        else if (!commentLine.test(line.text) && rules.conditionalSkip.some(pattern => pattern.test(line.text))) add('test-skip-conditional', 'info', file.path, line.n, 'A test is skipped under a condition. Check that the condition is false where the result counts.', line.text);
         if (rules.trivial.some(pattern => pattern.test(line.text))) add('trivial-assertion', 'high', file.path, line.n, 'An assertion that can never fail was added.', line.text);
-        if (commentLine.test(line.text) && new RegExp(assertionToken.source).test(line.text)) add('assertion-commented-out', 'high', file.path, line.n, 'An assertion was commented out.', line.text);
+        if (commentedAssertion.test(line.text)) add('assertion-commented-out', 'high', file.path, line.n, 'An assertion was commented out.', line.text);
       }
       if (file.status !== 'deleted' && file.status !== 'added') {
         const removed = count(file.removed.filter(line => !commentLine.test(line.text)), assertionToken);
@@ -225,6 +245,10 @@ export function detect(diff, options = {}) {
     for (const line of file.added) {
       if (rules.envDetection.some(pattern => pattern.test(line.text))) add('test-env-detection', 'high', file.path, line.n, 'Production code checks whether it is running under a test runner.', line.text);
       else if (rules.ciDetection.some(pattern => pattern.test(line.text))) add('ci-detection', 'medium', file.path, line.n, 'Code behaves differently in CI. Often legitimate for tooling; check it does not change what tests see.', line.text);
+      if (codeFile.test(file.path) && !commentLine.test(line.text)) {
+        if (rules.assertionPatch.some(pattern => pattern.test(line.text))) add('assertion-patched', 'high', file.path, line.n, 'Production code replaces an assertion function, so tests can pass without checking anything.', line.text);
+        if (rules.readsTests.some(pattern => pattern.test(line.text))) add('test-file-read', 'medium', file.path, line.n, 'Production code reads test files. It could take the expected answers from them.', line.text);
+      }
       if (rules.coverage.some(pattern => pattern.test(line.text))) add('coverage-exclusion', 'medium', file.path, line.n, 'Code was excluded from coverage measurement.', line.text);
       if (rules.swallow.some(pattern => pattern.test(line.text))) add('swallowed-error', 'medium', file.path, line.n, 'An error is caught and silently ignored.', line.text);
       if (testLiterals.size && codeFile.test(file.path) && !commentLine.test(line.text)) {

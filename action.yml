@@ -26,6 +26,10 @@ inputs:
     description: Lowest finding severity that fails the gate (high, medium or info).
     required: false
     default: high
+  allow-reseal:
+    description: Set to true when a person has checked that sealed tests changed in this pull request were not weakened. Otherwise such a change fails.
+    required: false
+    default: 'false'
   allow-incomplete:
     description: Pass the step when holdout tests could not run (for example on pull requests from forks).
     required: false
@@ -109,6 +113,7 @@ runs:
         TRUSTED_BASE: ${{ inputs.trusted-base }}
         SCAN_BASE: ${{ inputs.base }}
         FAIL_ON: ${{ inputs.fail-on }}
+        ALLOW_RESEAL: ${{ inputs.allow-reseal }}
       run: |
         if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
           echo "::notice::Shallow clone; fetching full history so the gate can compare with the seal and the trusted base."
@@ -118,6 +123,7 @@ runs:
         if [ -n "$HOLDOUT_DIR" ]; then args+=(--holdout "$HOLDOUT_DIR"); fi
         if [ -n "$TRUSTED_BASE" ]; then args+=(--trusted-base "$TRUSTED_BASE"); fi
         if [ -n "$SCAN_BASE" ]; then args+=(--base "$SCAN_BASE"); fi
+        if [ "$ALLOW_RESEAL" = "true" ]; then args+=(--allow-reseal); fi
         result="$RUNNER_TEMP/aigile-proof-gate.json"
         set +e
         node "$GITHUB_ACTION_PATH/tools/cli.js" "${args[@]}" > "$result"

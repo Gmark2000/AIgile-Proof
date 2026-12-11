@@ -12,7 +12,7 @@
     {
       "name": "aigile-proof",
       "source": "./copilot-plugin",
-      "description": "AIgile Proof for GitHub Copilot — specialist agents, per-role skills and end-to-end delivery workflows.",
+      "description": "AIgile Proof for GitHub Copilot — sealed acceptance-test proof gate, test-gaming audit, and specialist Agile agent team.",
       "version": "0.1.0",
       "author": {
         "name": "Mark Gozner",
@@ -21,13 +21,15 @@
       "homepage": "https://github.com/Gmark2000/AIgile-Proof",
       "license": "Apache-2.0",
       "keywords": [
+        "acceptance-criteria",
+        "sealed-tests",
+        "holdout-tests",
+        "test-integrity",
+        "proof-gate",
         "agile",
         "agents",
-        "scrum",
         "workflow",
-        "qa",
-        "architecture",
-        "product"
+        "qa"
       ],
       "category": "productivity"
     }

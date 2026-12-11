@@ -4,7 +4,50 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-11-27
+## [Unreleased]
+
+### Security
+- Wrong code could get a clean PASS from the 0.1.0 gate by ending the test run early, by
+  replacing the assertion functions, or by reading the expected values from the test file while
+  it ran. Control runs now rerun each passing test file in two versions that must fail, and fail
+  the criterion when one still passes (`hollow-pass`).
+- A pull request that changes or removes sealed criteria now fails until a person accepts it
+  (`gate --allow-reseal`, action input `allow-reseal`, label `reseal-approved` in the generated
+  workflow). It used to pass with a medium finding. Adding criteria stays medium.
+- The gate reports changes to the workflow that runs it (`gate-workflow-changed`). The docs no
+  longer say that a change cannot edit the CI check: it can, unless `.github/` is protected.
+
+### Added
+- Findings `assertion-patched`, `test-file-read`, `resealed`, `passed-before-change`,
+  `control-run-missing` and `control-runs-off`, and the spec key `control_runs`.
+- Both orchestrators and the orchestration skills now have QA seal tests before the developer
+  starts, and use the proof gate's decision as the result.
+- `CITATION.cff` at the repository root, and bundled `LICENSE`, `NOTICE`, and
+  `THIRD_PARTY_NOTICES.md` inside the standalone `plugin/` and `copilot-plugin/` directories.
+
+### Changed
+- `seal` runs the tests once and records whether they already passed.
+- The scan no longer treats the words "should", "expect" or "assert" in comments and test names
+  as assertions. Conditional skips such as `skipif` are info, and skips inside a test body are
+  medium.
+
+### Fixed
+- `npm pack --dry-run` failed because its flag reached the nested `npm pack`.
+- `npm test` failed on a fresh clone because `dist/` was not built yet.
+- `tools/tests/proof.test.js` failed under `CI=true` because its synthetic `process.env.CI`
+  branch altered `add()` during GitHub Actions test runs.
+- `aigile-proof doctor` now verifies v2 object-map manifest records using `.hash` (previously
+  expected an array with `.sha256` and reported zero records).
+- Removed unreachable legacy CLI helpers (`pruneLegacy`, `installInteractive`,
+  `maybeAddConsumerScripts`) from `tools/cli.js`.
+- Fixed third-party attribution and documentation mismatches: added omitted
+  `spring-boot.instructions.md` to `THIRD_PARTY_NOTICES.md`, clarified BMAD-METHOD scope and
+  replaced six `AIgile Proof™ Core` headers, updated `package.json`/plugin descriptions and
+  keywords to highlight the proof gate, reconciled `README.md` counts/paths/script notes, and
+  fixed contradictory reporting guidance in `SECURITY.md`.
+- The validation workflow now runs the test suite.
+
+## [0.1.0] - 2026-11-27 (published 2026-12-11)
 
 First public release of AIgile Proof.
 
