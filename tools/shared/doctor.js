@@ -20,10 +20,15 @@ export function doctorCommand(root, args = []) {
       manifestReport.schemaVersion = parsed.schemaVersion ?? null;
       manifestReport.version = parsed.version ?? null;
       manifestReport.targets = Object.keys(parsed.targets || {});
-      const files = Array.isArray(parsed.files) ? parsed.files : [];
+      const files = Array.isArray(parsed.files)
+        ? parsed.files
+        : parsed.files && typeof parsed.files === 'object'
+          ? Object.values(parsed.files)
+          : [];
       manifestReport.totalRecords = files.length;
       for (const record of files) {
         try {
+          const expectedHash = record.hash ?? record.sha256;
           const targetPath = safePath(root, record.path);
           if (!fs.existsSync(targetPath)) {
             manifestReport.modifiedOrMissing.push({ path: record.path, status: 'missing' });
@@ -33,8 +38,8 @@ export function doctorCommand(root, args = []) {
           if (record.markers) {
             const text = raw.toString('utf8');
             const range = blockRange(text, record.markers);
-            const normalized = range ? text.slice(range.start, range.end).replace(/\r\n/g, '\n') : null;
-            if (!normalized || hash(Buffer.from(normalized)) !== record.sha256) {
+            const block = range ? text.slice(range.start, range.end) : null;
+            if (!block || (hash(Buffer.from(block)) !== expectedHash && hash(Buffer.from(block.replace(/\r\n/g, '\n'))) !== expectedHash)) {
               manifestReport.modifiedOrMissing.push({ path: record.path, status: 'modified-block' });
             }
           } else if (record.jsonPath) {
@@ -44,10 +49,10 @@ export function doctorCommand(root, args = []) {
             const entry = section === 'inputs' && Array.isArray(container)
               ? container.find(item => item?.id === key)
               : container?.[key];
-            if (entry === undefined || hash(Buffer.from(JSON.stringify(entry))) !== record.sha256) {
+            if (entry === undefined || hash(Buffer.from(JSON.stringify(entry))) !== expectedHash) {
               manifestReport.modifiedOrMissing.push({ path: record.path, jsonPath: record.jsonPath, status: 'modified-json-entry' });
             }
-          } else if (hash(raw) !== record.sha256) {
+          } else if (hash(raw) !== expectedHash) {
             manifestReport.modifiedOrMissing.push({ path: record.path, status: 'modified' });
           }
         } catch (error) {

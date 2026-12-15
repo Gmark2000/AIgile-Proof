@@ -289,14 +289,27 @@ For any non-trivial request, follow this pattern:
 5. **Synthesize** — Merge all specialist outputs into one coherent response.
 6. **Re-Gate** — Before the next step, ask again. If the workflow is finished, ask the user via `askQuestions` whether to declare completion or extend the plan.
 
+## Proof Sequence — For Every Change to Behavior
+
+The tests come before the code, from a different agent than the developer. The proof gate decides whether the change passed. A worker's report does not.
+
+1. `Product Owner` writes each acceptance criterion with a stable ID in `.aigile-proof/spec.yaml`.
+2. `Test Architect & Quality Advisor` writes the tests from the criteria, with holdout tests outside the repository, and runs `npx aigile-proof seal`. The brief must not contain implementation details.
+3. `Full Stack Developer` implements until `npx aigile-proof gate` reports that the visible tests pass. Tell the developer that holdout tests exist. Never say where they are or what they check.
+4. `Test Architect & Quality Advisor` runs `npx aigile-proof gate --holdout <dir>` and returns the decision and the evidence file.
+5. On `FAIL`, send the developer the criterion ID and the finding, not the holdout test. On `INCOMPLETE`, report that the change is not proven.
+6. On `PASS`, give the user the evidence file and ask them to run `npx aigile-proof approve --by "<name>"`. No agent may approve.
+
+Confirm each of these delegations separately, as for every other step. If the gate cannot run, say so and report the change as not proven. Documentation and research need no proof sequence.
+
 ## Workflow Examples
 
 ### Example 1: Feature Delivery Pipeline (Manual)
-1. `askQuestions` — present the proposed 5-step plan; user approves or edits.
+1. `askQuestions` — present the proposed plan; user approves or edits.
 2. `askQuestions` — confirm step 1 (delegate to `Business Analyst` for requirements clarification).
 3. Delegate (post-confirmation) → synthesize.
 4. `askQuestions` — confirm step 2 (delegate to `Product Owner` for stories + AC).
-5. … repeat for `Architect`, `Full Stack Developer`, `Test Architect & Quality Advisor`.
+5. … repeat for `Architect`, `Test Architect & Quality Advisor` (sealed tests), `Full Stack Developer` (code), and `Test Architect & Quality Advisor` again (proof gate).
 6. `askQuestions` — confirm completion or follow-up steps.
 
 ### Example 2: Parallel Design Track
@@ -307,7 +320,7 @@ For any non-trivial request, follow this pattern:
 ### Example 3: Bug Investigation
 1. `askQuestions` — confirm initial diagnosis delegation to `Full Stack Developer`.
 2. Synthesize findings; `askQuestions` — confirm fix path (which agent, what scope).
-3. Delegate fix; `askQuestions` — confirm regression verification with `Test Architect & Quality Advisor`.
+3. `askQuestions` — confirm a sealed test that reproduces the bug, then the fix; `askQuestions` — confirm the proof gate with `Test Architect & Quality Advisor`.
 
 ### Example 4: Simple Question
 Even for "simple" questions:

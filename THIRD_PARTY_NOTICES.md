@@ -7,9 +7,18 @@ certified by either project or its owners.
 ## BMAD-METHOD
 
 - Source: https://github.com/bmad-code-org/BMAD-METHOD
-- Used for: the role, task, template, checklist and workflow structure in
-  `core/` (files marked "Adapted from BMAD-METHOD" or "BMAD-style"), and the
-  generated copies of those files.
+- Used for: the Agile role definitions, tasks, templates, checklists, data files,
+  team definitions, and prose workflows adapted from BMAD-METHOD under `core/`
+  (including files without an inline file header as well as those marked
+  "Adapted from BMAD-METHOD" or "BMAD-style"), and the generated copies of those
+  files in `plugin/`, `copilot-plugin/`, `.github/`, `.aigile-proof-core/`, and
+  `dist/`.
+- Original AIgile Proof components (Apache-2.0, not derived from BMAD-METHOD):
+  the proof gate and audit CLI (`tools/proof/*`), GitHub Action (`action.yml`),
+  deterministic workflow scheduler (`tools/shared/workflow*.js`,
+  `core/workflows/deterministic/*`), three-host managed installer and doctor
+  (`tools/shared/{managed-install,client-assets,doctor}.js`), acceptance skill
+  (`core/skills/aigile-proof-acceptance/SKILL.md`), and test suite (`tools/tests/*`).
 - Trademarks: BMad™, BMad Method™ and BMad Core™ are trademarks of BMad Code,
   LLC. They are used here only to describe where material came from.
 
@@ -50,6 +59,7 @@ SOFTWARE.
   - `core/prompts/java-junit.prompt.md` and `core/prompts/java/java-junit.prompt.md`
   - `core/instructions/csharp.instructions.md`, `core/instructions/dotnet/csharp.instructions.md`
   - `core/instructions/java.instructions.md`, `core/instructions/java/java.instructions.md`
+  - `core/instructions/spring-boot.instructions.md`, `core/instructions/java/spring-boot.instructions.md`
   - `core/agents/code-tour.agent.md`
   - `core/agents/expert-react-frontend-engineer.agent.md`
   - the generated copies of these files

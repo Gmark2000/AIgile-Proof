@@ -3,9 +3,8 @@
 ## Reporting a Vulnerability
 If you believe you've found a security issue or a sensitive data exposure risk, please report it privately:
 
-- Open a GitHub issue with the "security" label, or
-- Contact the maintainer via GitHub
-- Do not open a public issue with detailed vulnerability information.
+- Use GitHub Private Vulnerability Reporting on `Gmark2000/AIgile-Proof` (Security tab -> Report a vulnerability), or contact the maintainer privately via GitHub.
+- Do not open a public GitHub issue with vulnerability details, exploit steps, or sensitive data.
 
 Provide as much detail as possible:
 - Description of the issue and potential impact
@@ -21,4 +20,4 @@ We will acknowledge receipt within 3 business days and provide an estimated time
 - Redact internal URLs and personal data in examples.
 
 ## Supported Versions
-This is a content-first project. Security issues generally relate to CLI packaging or MCP configuration notes; we aim to backport critical fixes to the latest minor release.
+Security reports cover the proof gate and audit CLI (`tools/proof/`), holdout archive packing and unpacking, the GitHub Action (`action.yml`), deterministic workflow state handling, installer file ownership, and MCP configuration templates. We aim to fix confirmed issues on `main` and publish patched minor/patch releases.

@@ -20,7 +20,7 @@ Thanks for helping improve the AIgile Proof. This project is a lightweight, role
 3. Make focused commits with descriptive messages.
 4. Update or add:
    - docs in `docs/`
-   - tasks in `core/tasks/<role>/`
+   - tasks in `core/tasks/`
    - agent guidance in `core/agents/`
    - CLI/bundler changes in `tools/`
 5. Add an entry to `CHANGELOG.md` under "Unreleased".

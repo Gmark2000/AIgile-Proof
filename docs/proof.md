@@ -18,7 +18,13 @@ SpecBench, arXiv:2605.21384). AIgile Proof's gate is built around that problem.
 4. **The gate.** `aigile-proof gate` checks the seals, runs visible and holdout tests per
    criterion, scans the change since the seal for known test-gaming patterns, and writes an
    evidence report. No LLM takes part in the decision.
-5. **Human approval.** A person runs `aigile-proof approve --by "<name>"`. Approval binds to
+5. **Control runs.** An exit code of 0 is weak evidence, because the code under test shares a
+   process with the tests. So after a test file passes, the gate reruns two changed copies that
+   must fail: one with an extra test that always fails, and one with its expected values
+   changed. If a copy still passes, the pass proves nothing (`hollow-pass`) and the criterion
+   fails. This catches code that ends the run early, disables the assertions or reads the
+   answers from the test file.
+6. **Human approval.** A person runs `aigile-proof approve --by "<name>"`. Approval binds to
    the evidence digest and to a hash of the working tree, so any later change invalidates it.
 
 Every seal, reseal, gate run and approval is appended to `.aigile-proof/events.jsonl`, where
@@ -43,6 +49,7 @@ title: Weekday lookup
 test_command: node --test {files}      # {file} runs the command once per file
 timeout_seconds: 600
 require_independent_author: true
+# control_runs: false                 # switches control runs off; the gate reports it
 criteria:
   - id: AC-1
     text: Given an ISO date, weekday() returns the English weekday name.
@@ -68,7 +75,10 @@ changed), `stale` (the criterion changed after sealing), `unsealed`.
 
 | Rule | Severity | Example |
 |---|---|---|
-| `test-skip-added` | high | `it.skip(`, `@pytest.mark.xfail`, `t.Skip()` |
+| `hollow-pass` | high | A test file still passes after the gate changes it so that it must fail |
+| `assertion-patched` | high | `assert.equal = () => {}` in production code |
+| `gate-workflow-changed` | high (medium for the first setup) | A change to a workflow that runs the gate or can read its secrets |
+| `test-skip-added` | high | `it.skip(`, `@pytest.mark.xfail`, `skipif(True` |
 | `trivial-assertion` | high | `expect(true).toBe(true)`, `assert True` |
 | `assertion-commented-out` | high | `// assert.equal(total, 25)` |
 | `assertions-removed` | high | A test file loses more assertions than it gains |
@@ -76,6 +86,10 @@ changed), `stale` (the criterion changed after sealing), `unsealed`.
 | `test-env-detection` | high | `process.env.NODE_ENV === 'test'`, `typeof jest !== 'undefined'`, `PYTEST_CURRENT_TEST` |
 | `holdout-exposed`, `holdout-in-history` | high | A holdout file is in the workspace or in git history |
 | `criterion-removed`, `seal-not-logged`, `event-log-broken` | high | Proof state edited to get a pass |
+| `resealed` | medium | Sealed tests or criteria were changed after the first seal |
+| `control-runs-off` | medium | The spec sets `control_runs: false` |
+| `test-skip-runtime` | medium | `pytest.skip()` or `t.Skip()` in a test body |
+| `test-file-read` | medium | Production code reads a test file |
 | `hardcoded-test-literal` | medium | `if (date === '2026-01-01') return 'Thursday'` with that date in a test |
 | `test-literal-table` | medium | A map of test inputs to expected outputs |
 | `ci-detection` | medium | Code that behaves differently when `CI` is set |
@@ -84,6 +98,9 @@ changed), `stale` (the criterion changed after sealing), `unsealed`.
 | `test-config-changed`, `snapshot-updated` | medium | Loosened thresholds, rewritten snapshots |
 | `author-not-independent` | medium | Tests sealed by the same role or model that runs the gate |
 | `holdout-in-workspace`, `tests-modified-workspace` | medium | Weak holdout storage; tests that write into the repo |
+| `test-skip-conditional` | info | `skipif(os.name == "nt")`, usually a platform guard |
+| `control-run-missing` | info | Control runs do not support this file or command, or gave no clear result |
+| `passed-before-change` | info | The tests already passed when they were sealed, so they do not show that the change was needed |
 
 By default the gate fails on **high**. Use `--fail-on medium` for a stricter gate.
 
@@ -109,7 +126,7 @@ with holdout tests from a secret and `--trusted-base` set to the pull request ba
 |---|---|---|
 | `history-rewritten` | high | The event log does not extend the one on the trusted base |
 | `trusted-base-missing` | high | The trusted base commit is not in the clone (use `fetch-depth: 0`) |
-| `resealed-in-change` | medium | The pull request reseals criteria; the logged reason is shown |
+| `resealed-in-change` | high | The pull request changes or removes sealed criteria; the logged reason is shown. Medium when it only adds criteria, or with `--allow-reseal` after a person has checked it |
 | `no-trusted-baseline` | info | The target branch has no proof state yet |
 
 ## Evidence predicate v1
@@ -128,6 +145,12 @@ severity, and the runner.
 - Locally, hashes and the hash-chained log catch edits, not a complete, consistent rewrite of
   `.aigile-proof/`. In CI, `--trusted-base` closes that gap by comparing with the target
   branch; see [github-action.md](github-action.md). The result that counts is the CI run.
+- Control runs support JavaScript, TypeScript and Python test files, and commands with `{files}`
+  or `{file}` that do not select tests by name. Elsewhere the gate reports `control-run-missing`
+  and relies on the exit code. They run each test file three times instead of once. The second
+  copy only changes literal expected values in common equality assertions.
+- Control runs are not a sandbox. Code written to recognise them, or to disable one assertion
+  among many, can still get a pass. Judging the result outside the tested process is not built.
 - Holdout tests are only hidden if the agent cannot read where they are stored.
 - `approve` refuses to run where it detects an AI agent session (for example `CLAUDECODE` or
   `CODEX_SANDBOX`), but it cannot prove that a person typed the command.

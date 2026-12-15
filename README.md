@@ -1,15 +1,17 @@
 # AIgile Proof
 
-AIgile Proof runs a role-based agile team of AI agents inside your coding assistant and proves their work against the acceptance criteria, with tests the implementing agent cannot quietly edit, skip or see in advance.
+AIgile Proof runs a role-based agile team of AI agents inside your coding assistant and checks their work against acceptance criteria, with sealed tests, holdout tests, and control runs written by a different agent.
 
-- **Proof gate.** Each acceptance criterion gets a stable ID and tests written before the code by a different role. `aigile-proof seal` hash-locks them; holdout tests live outside the repository and run only inside the gate. The gate scans the change for known test-gaming patterns (skipped or weakened tests, test-runner detection, hard-coded expected values) and writes an evidence report that a person approves. See [docs/proof.md](docs/proof.md).
-- **CI that the change cannot edit.** The GitHub Action (`npx aigile-proof ci init`) reruns the gate on each pull request with holdout tests from a secret, compares the proof state with the target branch, comments the evidence on the pull request and can sign it. See [docs/github-action.md](docs/github-action.md).
+- **Proof gate.** Each acceptance criterion gets a stable ID and tests written before the code by a different role. `aigile-proof seal` hash-locks them; holdout tests live outside the repository and run only inside the gate. After a pass, the gate changes each test so that it must fail and runs it again, so code that ends the run early or disables the assertions does not count. It scans the change for known test-gaming patterns (skipped or weakened tests, test-runner detection, hard-coded expected values) and writes an evidence report that a person approves. See [docs/proof.md](docs/proof.md).
+- **Proof in CI.** The GitHub Action (`npx aigile-proof ci init`) reruns the gate on each pull request with holdout tests from a secret, compares the proof state with the target branch, comments the evidence on the pull request and can sign it. Protect the workflow file with a code owner review, because a pull request can edit it. See [docs/github-action.md](docs/github-action.md).
 - **Audit in two minutes.** `npx aigile-proof audit --last 100` scans any repository's recent commits for those patterns, with no setup.
-- **Agent team.** Analyst, Architect, PM, PO, SM, Dev, React Engineer, DevOps, Security, QA, Automation Tester, UX and UI experts, Code Tour, plus two orchestrators: autonomous, and human-in-the-loop.
+- **Agent team.** Analyst, Architect, PM, PO, SM, Dev, React Engineer, DevOps, Security, QA, Automation Tester, UX and UI experts, Code Tour, plus two orchestrators: autonomous, and human-in-the-loop. Both have QA seal the tests before the developer starts, and treat the gate's decision, not a worker's report, as the result.
 - **Deterministic gate.** A local scheduler, not an LLM, decides whether a step may advance. It freezes workflow definitions and inputs, and binds reviews, QA results and approvals to SHA-256 hashes of the declared files. If a covered file changes, earlier approvals stop counting. QA and DevOps steps cannot change code that was already reviewed, and publishing is limited to a draft pull request that a human approves.
 - **Three hosts from one source.** Claude Code, OpenAI Codex and GitHub Copilot each get native agents, skills and configuration.
 
 **Status: early release.** The proof gate, audit, roles, orchestrators and deterministic workflows work today. The scan matches known patterns, so a clean result is not a guarantee; see the limits in [docs/proof.md](docs/proof.md). AIgile Proof has not yet been evaluated in a controlled study. Next steps are in [ROADMAP.md](ROADMAP.md).
+
+**Related tools.** AIgile Proof is not the only tool in this area. [Swarm Verify](https://github.com/moonrunnerkc/swarm-verify), [Themis](https://github.com/dscherm/themis), [Warrant](https://github.com/mv2a/warrant), [Dark Factory](https://github.com/DUBSOpenHub/dark-factory) and [noskip](https://github.com/DariusHQ/noskip) cover parts of the same problem.
 
 ```bash
 npx aigile-proof spec init                      # acceptance criteria with stable IDs
@@ -73,7 +75,7 @@ The local CLI supports `workflow create`, `validate`, `run`, `status`, and `adva
 
 In VS Code, select **Workflow Creator** from the Chat agent picker; its workspace definition is `.github/agents/workflow-creator.agent.md`. It creates and validates definitions, shows a preview and waits for approval before handing off execution. Coordinators route to this exact agent name.
 
-New definitions live in `.aigile-proof-workflows/custom/`; run state stays in `.aigile-proof-workflows/runs/`, outside installer ownership. Name lookup prefers custom definitions, then legacy `.aigile-proof-workflows/NAME.yaml`, then bundled templates; validation/status show the selected source path. Existing definitions are never silently moved or overwritten. Scheduling is deterministic; agent work is not. The CLI never executes agents or external actions. Hash-backed evidence and approvals are attestations, not proof of test execution or authentic consent. The bug template gates scope before development, independent snapshot-bound QA and an explicitly scoped draft PR action. These changes are unreleased and do not override native `/goal`.
+New definitions live in `.aigile-proof-workflows/custom/`; run state stays in `.aigile-proof-workflows/runs/`, outside installer ownership. Name lookup prefers custom definitions, then legacy `.aigile-proof-workflows/NAME.yaml`, then bundled templates; validation/status show the selected source path. Existing definitions are never silently moved or overwritten. Scheduling is deterministic; agent work is not. The CLI never executes agents or external actions. Hash-backed evidence and approvals are attestations, not proof of test execution or authentic consent. The bug template gates scope before development, independent snapshot-bound QA and an explicitly scoped draft PR action. Deterministic workflows are included in the CLI and do not override native `/goal`.
 
 For a custom two-writer pipeline: `aigile-proof workflow create delivery --steps dev,dev,qa,devops --snapshot-paths lib`, then `aigile-proof workflow validate delivery` and `aigile-proof workflow run delivery --host copilot`. Use existing code paths (`src` is the default), complete each current worker brief, refresh `workflow status RUNID`, fill its `next.resultTemplate` with actual evidence paths/hashes, and submit `workflow advance RUNID --result FILE`. Repeat until completed; no publication is authorized by this scaffold. Retry requires `--retry STEP --expected-revision INTEGER`. The [workflow guide](docs/workflows.md) includes every result, approval and reconciliation command.
 
@@ -109,7 +111,7 @@ Claude Code can install the whole agent team straight from this repository:
 /plugin install aigile-proof@aigile-proof
 ```
 
-That gives you the 17 subagents plus every workflow namespaced under `/aigile-proof:` — `/aigile-proof:method` for routing help, `/aigile-proof:dev-develop-story`, `/aigile-proof:qa-quality-gate`, `/aigile-proof:workflow-greenfield-fullstack`, and so on. The plugin carries its own copy of the task, template, and checklist library, so there is nothing else to install. Use the npm installer instead when you want the framework files checked into your repo as .aigile-proof-core/, or when you want .mcp.json wiring.
+That gives you the 18 subagents plus every workflow namespaced under `/aigile-proof:` — `/aigile-proof:method` for routing help, `/aigile-proof:dev-develop-story`, `/aigile-proof:qa-quality-gate`, `/aigile-proof:workflow-greenfield-fullstack`, and so on. The plugin carries its own copy of the task, template, and checklist library, so there is nothing else to install. Use the npm installer instead when you want the framework files checked into your repo as .aigile-proof-core/, or when you want .mcp.json wiring.
 
 ### GitHub Copilot CLI plugin (no npm install)
 
@@ -194,14 +196,16 @@ Generated agents retain source references or appendices for transparency. Restor
 
 ### Agent Skills (Claude Code)
 
-`--for-claude` installs four AIgile Proof skills into `.claude/skills/`, following the open [Agent Skills](https://agentskills.io/) standard. They load on demand when a request matches their description, and each generated agent lists the skills relevant to its role.
+`--for-claude` installs six AIgile Proof skills into `.claude/skills/`, following the open [Agent Skills](https://agentskills.io/) standard. They load on demand when a request matches their description, and each generated agent lists the skills relevant to its role.
 
 | Skill | What it covers |
 |-------|----------------|
+| `aigile-proof-acceptance` | Spec criteria, sealed pre-code tests, holdouts, control runs, proof gate, and human approval |
 | `aigile-proof-orchestration` | Routing matrix for the whole team, delegation protocol, sequencing rules, when to escalate |
 | `aigile-proof-story-delivery` | Story readiness, task breakdown, implementation loop, definition of done, QA handoff |
 | `aigile-proof-quality-gate` | Evidence gathering, risk scoring, and PASS / CONCERNS / FAIL / WAIVED decisions |
 | `aigile-proof-spec-bridge` | Mapping spec phases (requirements, design, tasks) onto AIgile Proof artifacts and roles |
+| `aigile-proof-workflow-creator` | Authoring and validating custom deterministic workflow definitions |
 
 Two of these describe platform mechanics rather than pure process, so Claude Code gets hand-written versions from `core/skills-claude/`.
 
@@ -259,6 +263,7 @@ After installation you can use:
 | `npx aigile-proof install --with-mcp --yes` | Include MCP config (`.vscode/mcp.json`, `.mcp.json`, or `.codex/config.toml`) |
 | `npx aigile-proof bundle` | Build text bundles and regenerate the Claude Code plugin in `plugin/` |
 | `npx aigile-proof status` | Show installed version, agents, agent count, skills, MCP info |
+| `npx aigile-proof doctor` | Check manifest file hashes, installed agents, MCP configs, and workflows |
 | `npx aigile-proof list:agents` | List installed agent IDs |
 | `npx aigile-proof spec init` / `spec check` | Create or validate `.aigile-proof/spec.yaml` |
 | `npx aigile-proof seal` | Hash-lock each criterion's tests (test author; `--holdout <dir>`, `--reseal --reason`) |
@@ -269,7 +274,7 @@ After installation you can use:
 | `npx aigile-proof ci init` | Write `.github/workflows/aigile-proof.yml` |
 | `npx aigile-proof audit` | Scan recent commits for test-gaming patterns (`--last`, `--diff`, `--agent-only`, `--fail-on`) |
 
-Consumer `package.json` helper scripts are auto-added (unless `AIGILE_PROOF_ADD_SCRIPTS=0`) for convenience:
+The installer does not edit consumer `package.json` scripts automatically. If you want local shortcuts, you can add them manually:
 ```json
 "scripts": {
   "aigile-proof:install": "aigile-proof install --yes",
@@ -278,9 +283,8 @@ Consumer `package.json` helper scripts are auto-added (unless `AIGILE_PROOF_ADD_
   "aigile-proof:list": "aigile-proof list:agents"
 }
 ```
-Remove or customize as needed.
 
-The installer writes an `.aigile-proof-manifest.json` summarizing what was installed (version, agents, agent count, MCP components). Re-running install updates it.
+The installer writes an `.aigile-proof-manifest.json` summarizing what was installed (version, targets, and hash-tracked file ownership). Re-running install updates it.
 
 ---
 
@@ -338,52 +342,52 @@ Each file includes cross-links:
 Below are representative task files you can run via an agent:
 
 ### Analyst
-- `core/tasks/analyst/facilitate-brainstorming-session.md`
-- `core/tasks/analyst/market-research-from-context7.md`
+- `core/tasks/facilitate-brainstorming-session.md`
+- `core/tasks/market-research-from-context7.md`
 - `core/templates/project-brief-tmpl.yaml` (template)
 - `core/templates/market-research-tmpl.yaml` (template)
 
 ### Architect
-- `core/tasks/architect/code-arch-review-with-github.md`
-- `core/tasks/architect/document-project.md`
-- `core/tasks/architect/create-architecture-doc.md`
+- `core/tasks/code-arch-review-with-github.md`
+- `core/tasks/document-project.md`
+- `core/tasks/create-architecture-doc.md`
 
 ### Dev
-- `core/tasks/dev/check-story-implemented.md`
-- `core/tasks/dev/explain-story-from-jira.md`
-- `core/tasks/dev/implement-freeform-work-item.md`
-- `core/tasks/dev/implement-story-from-jira.md`
-- `core/tasks/dev/implement-unit-tests.md`
-- `core/tasks/dev/execute-checklist.md`
-- `core/tasks/dev/validate-next-story.md`
+- `core/tasks/check-story-implemented.md`
+- `core/tasks/explain-story-from-jira.md`
+- `core/tasks/implement-freeform-work-item.md`
+- `core/tasks/implement-story-from-jira.md`
+- `core/tasks/implement-unit-tests.md`
+- `core/tasks/execute-checklist.md`
+- `core/tasks/validate-next-story.md`
 
 ### PM
-- `core/tasks/pm/sync-jira-backlog.md`
-- `core/tasks/pm/create-prd-doc.md`
-- `core/tasks/pm/create-next-story.md`
+- `core/tasks/sync-jira-backlog.md`
+- `core/tasks/create-prd-doc.md`
+- `core/tasks/create-next-story.md`
 
 ### PO
-- `core/tasks/po/create-jira-epic-from-confluence.md`
-- `core/tasks/po/create-stories-from-epic.md`
-- `core/tasks/po/create-tasks-for-story.md`
-- `core/tasks/po/create-jira-story-from-confluence.md`
-- `core/tasks/po/create-jira-story-from-text.md`
-- `core/tasks/po/groom-jira-story.md`
-- `core/tasks/po/create-prd-doc.md`
+- `core/tasks/create-jira-epic-from-confluence.md`
+- `core/tasks/create-stories-from-epic.md`
+- `core/tasks/create-tasks-for-story.md`
+- `core/tasks/create-jira-story-from-confluence.md`
+- `core/tasks/create-jira-story-from-text.md`
+- `core/tasks/groom-jira-story.md`
+- `core/tasks/create-prd-doc.md`
 
 ### QA
-- `core/tasks/qa/gate.md`
-- `core/tasks/qa/sonarqube-hotspot-review.md`
-- `core/tasks/qa/test-design.md`
-- `core/tasks/qa/verify-jira-story-e2e.md`
-- `core/tasks/qa/review-story.md`
+- `core/tasks/gate.md`
+- `core/tasks/sonarqube-hotspot-review.md`
+- `core/tasks/test-design.md`
+- `core/tasks/verify-jira-story-e2e.md`
+- `core/tasks/review-story.md`
 
 ### SM
-- `core/tasks/sm/standup-digest.md`
+- `core/tasks/standup-digest.md`
 
 ### UI / UX
-- `core/tasks/ui/figma-audit-design-system.md`
-- `core/tasks/ux/front-end-spec-from-design.md`
+- `core/tasks/figma-audit-design-system.md`
+- `core/tasks/front-end-spec-from-design.md`
 
 ---
 

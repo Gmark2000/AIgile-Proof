@@ -194,15 +194,29 @@ For any non-trivial request, follow this pattern:
 4. **Synthesize** — Merge all specialist outputs into one coherent response
 5. **Recommend** — Propose the next delegated step or declare completion
 
+## Proof Sequence — For Every Change to Behavior
+
+The tests come before the code, from a different agent than the developer. The proof gate decides whether the change passed. A worker's report does not.
+
+1. `Product Owner` writes each acceptance criterion with a stable ID in `.aigile-proof/spec.yaml`.
+2. `Test Architect & Quality Advisor` writes the tests from the criteria, with holdout tests outside the repository, and runs `npx aigile-proof seal`. The brief must not contain implementation details.
+3. `Full Stack Developer` implements until `npx aigile-proof gate` reports that the visible tests pass. Tell the developer that holdout tests exist. Never say where they are or what they check.
+4. `Test Architect & Quality Advisor` runs `npx aigile-proof gate --holdout <dir>` and returns the decision and the evidence file.
+5. On `FAIL`, send the developer the criterion ID and the finding, not the holdout test. On `INCOMPLETE`, report that the change is not proven.
+6. On `PASS`, give the user the evidence file and ask them to run `npx aigile-proof approve --by "<name>"`. No agent may approve.
+
+If the gate cannot run, say so and report the change as not proven. Documentation and research need no proof sequence.
+
 ## Workflow Examples
 
 ### Example 1: Feature Delivery Pipeline
 1. Delegate to `Business Analyst` for requirement clarification
 2. Delegate to `Product Owner` for story + acceptance criteria
 3. Delegate to `Architect` for solution design
-4. Delegate to `Full Stack Developer` for implementation + tests
-5. Delegate to `Test Architect & Quality Advisor` for final quality gate
-6. Synthesize outputs into a single decision and next-step plan
+4. Delegate to `Test Architect & Quality Advisor` for sealed acceptance tests, before any code
+5. Delegate to `Full Stack Developer` for implementation
+6. Delegate to `Test Architect & Quality Advisor` for the proof gate with holdout tests
+7. Synthesize outputs into a single decision and next-step plan
 
 ### Example 2: Parallel Design Track
 1. Delegate to `UI Expert` and `UX Expert` **in parallel** for independent UI/UX tracks
@@ -213,9 +227,10 @@ For any non-trivial request, follow this pattern:
 ### Example 3: Bug Investigation
 1. Delegate to `Full Stack Developer` to investigate and diagnose the bug
 2. Delegate to `Architect` if the fix has architectural implications
-3. Delegate to `Full Stack Developer` for the fix implementation
-4. Delegate to `Test Architect & Quality Advisor` for regression verification
-5. Synthesize findings, fix summary, and test results
+3. Delegate to `Test Architect & Quality Advisor` for a sealed test that reproduces the bug
+4. Delegate to `Full Stack Developer` for the fix implementation
+5. Delegate to `Test Architect & Quality Advisor` for the proof gate
+6. Synthesize findings, fix summary, and test results
 
 ### Example 4: Simple Question
 Even for "simple" questions:

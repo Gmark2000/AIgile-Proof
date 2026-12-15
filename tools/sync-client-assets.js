@@ -61,7 +61,7 @@ function update(relative, content) {
 }
 try {
   const inputs = new Set([
-    ...tracked.filter(relative => /^(core\/|tools\/|docs\/|mcp\/|package\.json$|README\.md$|CHANGELOG\.md$|LICENSE|NOTICE$|THIRD_PARTY_NOTICES\.md$)/.test(relative)),
+    ...tracked.filter(relative => /^(core\/|tools\/|docs\/|mcp\/|package\.json$|README\.md$|CHANGELOG\.md$|CITATION\.cff$|LICENSE|NOTICE$|THIRD_PARTY_NOTICES\.md$)/.test(relative)),
     ...collect(path.join(root, 'core/skills-portable'), 'core/skills-portable'),
     ...collect(path.join(root, 'tools/shared'), 'tools/shared'),
     ...collect(path.join(root, 'tools/tests'), 'tools/tests'),
@@ -97,7 +97,7 @@ try {
   }
   const releaseFiles = [...new Set([
     ...['core', 'docs', 'mcp', 'tools', 'dist', 'plugin', '.claude-plugin', 'copilot-plugin', '.github/plugin'].flatMap(directory => collect(path.join(stage, directory), directory)),
-    ...[...inputs].filter(relative => /^(README\.md|CHANGELOG\.md|LICENSE[^/]*|NOTICE|THIRD_PARTY_NOTICES\.md|package\.json)$/.test(relative)),
+    ...[...inputs].filter(relative => /^(README\.md|CHANGELOG\.md|CITATION\.cff|LICENSE[^/]*|NOTICE|THIRD_PARTY_NOTICES\.md|package\.json)$/.test(relative)),
   ])].filter(relative => !relative.startsWith('tools/installer/')).sort();
   for (const relative of releaseFiles.filter(relative => /^(dist|plugin|\.claude-plugin|copilot-plugin|\.github\/plugin)\//.test(relative))) {
     update(relative, fs.readFileSync(path.join(stage, relative)));
@@ -116,17 +116,19 @@ try {
   if (process.argv.includes('--pack')) {
     if (changed.length && !write) throw new Error('Release inputs differ. Run npm run sync:clients, review the generated release allowlist and mirrors, then retry.');
     const npmCli = npmCliPath();
+    // `npm pack --dry-run` hands its flag to this script, and a nested pack would then write no tarball.
+    const packEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_config_(?:dry_run|json|pack_destination)$/i.test(key)));
     if (!fs.existsSync(npmCli)) throw new Error('Set AIGILE_PROOF_NPM_CLI to the npm CLI script for package validation.');
     const packArgs = ['pack', '--ignore-scripts', '--json', '--cache', path.join(stage, 'npm-cache')];
-    const expected = JSON.parse(execute(process.execPath, [npmCli, ...packArgs, '--dry-run']))[0];
-    const dryRun = JSON.parse(execute(process.execPath, [npmCli, ...packArgs, '--dry-run'], root))[0];
+    const expected = JSON.parse(execute(process.execPath, [npmCli, ...packArgs, '--dry-run'], stage, packEnv))[0];
+    const dryRun = JSON.parse(execute(process.execPath, [npmCli, ...packArgs, '--dry-run'], root, packEnv))[0];
     const names = expected.files.map(file => file.path).sort();
     const actualNames = dryRun.files.map(file => file.path).sort();
     if (JSON.stringify(names) !== JSON.stringify(actualNames)) throw new Error('Actual npm pack file list differs from staged release gate');
     for (const relative of names) {
       if (!fs.readFileSync(path.join(root, relative)).equals(fs.readFileSync(path.join(stage, relative)))) throw new Error(`Actual release bytes differ from staging: ${relative}`);
     }
-    const packed = JSON.parse(execute(process.execPath, [npmCli, ...packArgs, '--pack-destination', stage], root))[0];
+    const packed = JSON.parse(execute(process.execPath, [npmCli, ...packArgs, '--pack-destination', stage], root, packEnv))[0];
     if (JSON.stringify(packed.files.map(file => file.path).sort()) !== JSON.stringify(names)) throw new Error('Actual tarball file list differs from release gate');
     for (const required of ['tools/shared/client-assets.js', 'tools/shared/managed-install.js', 'core/skills-portable/goal.md', 'tools/tests/codex-install.test.js', ...workflowInputs]) {
       if (!names.includes(required)) throw new Error(`Package missing ${required}`);

@@ -86,10 +86,14 @@ test('trusted base accepts an appended log and flags rewrites and reseals', cont
   const specPath = path.join(root, '.aigile-proof/spec.yaml');
   fs.writeFileSync(specPath, fs.readFileSync(specPath, 'utf8').replace('returns their sum', 'returns a number'));
   run(root, ['seal', '--reseal', '--reason', 'Looser wording', '--holdout', holdoutDir]);
-  evidence = JSON.parse(run(root, ['gate', '--json', '--holdout', holdoutDir, '--trusted-base', trusted]).stdout);
+  evidence = JSON.parse(run(root, ['gate', '--json', '--holdout', holdoutDir, '--trusted-base', trusted], { expected: 1 }).stdout);
   const reseal = evidence.findings.find(item => item.rule === 'resealed-in-change');
-  assert.ok(reseal && reseal.severity === 'medium' && /Looser wording/.test(reseal.message));
-  assert.equal(JSON.parse(run(root, ['gate', '--json', '--holdout', holdoutDir, '--trusted-base', trusted, '--fail-on', 'medium'], { expected: 1 }).stdout).decision, 'FAIL');
+  assert.ok(reseal && reseal.severity === 'high' && /Looser wording/.test(reseal.message));
+  evidence = JSON.parse(run(root, ['gate', '--json', '--holdout', holdoutDir, '--trusted-base', trusted, '--allow-reseal']).stdout);
+  assert.equal(evidence.findings.find(item => item.rule === 'resealed-in-change').severity, 'medium', 'a person can accept a reseal, and it stays visible');
+  const archive = packHoldout(holdoutDir).text;
+  assert.equal(runAction(root, { 'holdout-archive': archive, 'trusted-base': trusted }, context).steps.gate.decision, 'FAIL');
+  assert.equal(runAction(root, { 'holdout-archive': archive, 'trusted-base': trusted, 'allow-reseal': 'true' }, context).steps.gate.decision, 'PASS');
 
   // A consistent local rewrite of the whole log still passes the local chain check, but not the trusted base.
   const logPath = path.join(root, '.aigile-proof/events.jsonl');
@@ -103,6 +107,17 @@ test('trusted base accepts an appended log and flags rewrites and reseals', cont
 
   evidence = JSON.parse(run(root, ['gate', '--json', '--holdout', holdoutDir, '--trusted-base', 'no-such-ref'], { expected: 1 }).stdout);
   assert.ok(evidence.findings.some(item => item.rule === 'trusted-base-missing'));
+});
+
+test('adding a criterion in a pull request is reported but does not fail', context => {
+  const { root, holdoutDir, trusted } = project(context);
+  const specPath = path.join(root, '.aigile-proof/spec.yaml');
+  fs.writeFileSync(specPath, `${fs.readFileSync(specPath, 'utf8').trimEnd()}\n  - id: AC-NEW\n    text: Adding zero changes nothing.\n    tests: [test/zero.test.js]\n`);
+  write(root, 'test/zero.test.js', "import assert from 'node:assert/strict';\nimport { add } from '../src/add.js';\nassert.equal(add(4, 0), 4);\n");
+  run(root, ['seal', '--reseal', '--only', 'AC-NEW', '--reason', 'New criterion', '--holdout', holdoutDir]);
+  const evidence = JSON.parse(run(root, ['gate', '--json', '--holdout', holdoutDir, '--trusted-base', trusted]).stdout);
+  assert.equal(evidence.decision, 'PASS');
+  assert.equal(evidence.findings.find(item => item.rule === 'resealed-in-change').severity, 'medium');
 });
 
 test('pull request comment is created once and then updated in place', async () => {

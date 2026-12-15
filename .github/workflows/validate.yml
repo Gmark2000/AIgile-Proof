@@ -25,6 +25,9 @@ jobs:
       - name: Validate bundles
         run: npm run validate
       
+      - name: Run tests
+        run: npm test
+
       - name: Dry-run package
         run: npm pack --dry-run
       

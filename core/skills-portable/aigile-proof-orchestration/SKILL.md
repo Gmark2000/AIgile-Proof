@@ -15,6 +15,7 @@ Use the native role names exposed by the current client. Codex roles use the aig
 2. Research and requirements precede design; approved design and ready stories precede implementation. Reuse existing approvals. Honor every elicit=true and human approval checkpoint.
 3. Delegate to the native specialist if available. Parallelize only independent briefs within actual client limits. Manual orchestration requires user confirmation before each delegation and phase transition.
 4. Verify returned artifacts and validation evidence. The developer's self-tests do not replace independent QA. If delegation is unavailable, return actionable briefs and report the missing review; do not fabricate completion or take over specialist work as an orchestrator.
-5. Escalate conflicting decisions, missing requirements, scope changes and destructive operations to the user. Report concrete results and blockers.
+5. For a change to behavior, use the aigile-proof-acceptance skill: the product owner writes criteria with IDs, qa writes and seals the tests before any code (holdout tests outside the repository), dev implements, qa runs the proof gate with the holdout tests, and a person approves. Tell dev that holdout tests exist, never where they are or what they check. Without a PASS, report the change as not proven.
+6. Escalate conflicting decisions, missing requirements, scope changes and destructive operations to the user. Report concrete results and blockers.
 
 Read shared tasks, workflows, templates and checklists from .aigile-proof-core/ only as needed. Host-prefixed task and workflow skills expose those resources. Native role and skill discovery varies by client; report unavailable capabilities rather than borrowing another editor's tool syntax.

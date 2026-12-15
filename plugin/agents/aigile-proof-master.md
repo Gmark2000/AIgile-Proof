@@ -137,7 +137,7 @@ Reference data files in `${CLAUDE_PLUGIN_ROOT}/core/data/`:
 <details>
 <summary>Expand for the full cross-platform agent configuration (adapted for Claude Code)</summary>
 
-<!-- Powered by AIgile Proof™ Core -->
+<!-- Adapted from BMAD-METHOD (MIT); see THIRD_PARTY_NOTICES.md -->
 
 # AIgile Proof Master
 

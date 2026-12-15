@@ -83,6 +83,11 @@ export function workflowTemplate(actionRef = 'Gmark2000/AIgile-Proof@v0') {
 #      and store the output as the repository secret AIGILE_PROOF_HOLDOUT.
 #   2. Merge sealed tests (.aigile-proof/) in their own pull request before the
 #      implementation, so the gate can compare against a trusted seal.
+#   3. Protect this file. GitHub runs the version in the pull request, so a change could
+#      edit it. Require a code owner review for .github/ (CODEOWNERS plus branch
+#      protection), or run the gate as a required workflow from an organisation ruleset.
+#   4. A pull request that changes sealed criteria fails until a person has checked it and
+#      adds the label "reseal-approved".
 #
 # Do not switch this to pull_request_target: that would run untrusted pull request
 # code with your secrets. Pull requests from forks get no secrets, so their holdout
@@ -91,6 +96,7 @@ name: AIgile Proof
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -111,6 +117,7 @@ jobs:
         with:
           holdout-archive: \${{ secrets.AIGILE_PROOF_HOLDOUT }}
           trusted-base: \${{ github.event.pull_request.base.sha }}
+          allow-reseal: \${{ contains(github.event.pull_request.labels.*.name, 'reseal-approved') }}
           comment: true
           attest: true
 `;

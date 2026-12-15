@@ -12,7 +12,7 @@
     {
       "name": "aigile-proof",
       "source": "./plugin",
-      "description": "AIgile Proof — specialist agents, per-role workflows, and end-to-end delivery sequences.",
+      "description": "AIgile Proof — sealed acceptance-test proof gate, test-gaming audit, and specialist Agile agent team for Claude Code.",
       "version": "0.1.0",
       "author": {
         "name": "Mark Gozner",
@@ -21,13 +21,15 @@
       "homepage": "https://github.com/Gmark2000/AIgile-Proof",
       "license": "Apache-2.0",
       "keywords": [
+        "acceptance-criteria",
+        "sealed-tests",
+        "holdout-tests",
+        "test-integrity",
+        "proof-gate",
         "agile",
         "agents",
-        "scrum",
         "workflow",
-        "qa",
-        "architecture",
-        "product"
+        "qa"
       ]
     }
   ]

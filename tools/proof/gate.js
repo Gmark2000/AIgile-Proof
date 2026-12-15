@@ -9,6 +9,7 @@ import {
   proofDir, specFile, sealFile, eventsFile, evidenceDir, sha256, digest, inside, fileHash, insideExternal,
   appendEvent, readEvents, verifyEvents, git, gitHead, workspaceFiles, treeHash, readJson, writeJson, writeAtomic,
 } from './store.js';
+import { controlUnsupported, controlName, canaryVariant, expectedVariant } from './control.js';
 import { detect, parseDiff, untrackedDiff, collectTestLiterals, summarize, atLeast } from './detect.js';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -81,6 +82,11 @@ export function seal(root, options = {}) {
       }),
     };
   }
+  for (const criterion of spec.criteria) {
+    const entry = criteria[criterion.id];
+    if (previous?.criteria[criterion.id] === entry) continue;
+    entry.passedAtSeal = passesNow(root, spec, criterion, holdoutDir);
+  }
   const record = {
     version: 1,
     tool: { name: 'aigile-proof', version: toolVersion },
@@ -113,7 +119,17 @@ function testEnvironment() {
   for (const key of ['NODE_TEST_CONTEXT', 'AIGILE_PROOF_HOLDOUT_DIR']) delete environment[key];
   return environment;
 }
-function runTests(root, template, files, timeoutSeconds, { hideOutput = false } = {}) {
+const missingCommand = run => run.exitCode === 127 || run.exitCode === 9009;
+/** Whether a criterion's tests already pass when they are sealed; null when they cannot run. */
+function passesNow(root, spec, criterion, holdoutDir) {
+  const command = commandFor(spec, criterion);
+  const results = [];
+  if (criterion.tests.length) results.push(runTests(root, command, criterion.tests, spec.timeout_seconds));
+  if (criterion.holdout.length) results.push(withHoldout(root, holdoutDir, criterion.holdout, () => runTests(root, command, criterion.holdout, spec.timeout_seconds, { hideOutput: true })));
+  if (results.some(result => result.runs.some(missingCommand))) return null;
+  return results.every(result => result.passed);
+}
+function runTests(root, template, files, timeoutSeconds, { hideOutput = false, inspect } = {}) {
   const runs = [];
   for (const command of commandLines(template, files)) {
     const started = Date.now();
@@ -128,12 +144,13 @@ function runTests(root, template, files, timeoutSeconds, { hideOutput = false } 
       outputSha256: sha256(output),
       outputTail: hideOutput ? undefined : output.slice(-4000),
     });
+    if (inspect) inspect(output);
   }
   return { passed: runs.length > 0 && runs.every(run => run.exitCode === 0), runs };
 }
 
-/** Copy holdout tests to their declared paths, run them, then remove every trace. */
-function runHoldout(root, holdoutDir, files, template, timeoutSeconds) {
+/** Copy holdout tests to their declared paths, call `action`, then remove every trace. */
+function withHoldout(root, holdoutDir, files, action) {
   const created = [];
   const directories = [];
   try {
@@ -147,12 +164,51 @@ function runHoldout(root, holdoutDir, files, template, timeoutSeconds) {
       fs.copyFileSync(insideExternal(holdoutDir, relative).filename, target, fs.constants.COPYFILE_EXCL);
       created.push(target);
     }
-    return runTests(root, template, files, timeoutSeconds, { hideOutput: true });
+    return action();
   } finally {
     for (const filename of created) fs.rmSync(filename, { force: true });
     for (const directory of directories) { try { fs.rmdirSync(directory); } catch { /* not empty: leave it */ } }
   }
 }
+
+/** Write `content` at a path that did not exist, call `action`, then remove it and runner leftovers. */
+function withTemporaryTest(root, relative, content, action) {
+  const target = inside(root, relative);
+  const name = path.basename(relative);
+  const snapshots = path.join(path.dirname(target), '__snapshots__');
+  const cache = path.join(path.dirname(target), '__pycache__');
+  const existed = new Set([snapshots, cache].filter(directory => fs.existsSync(directory)));
+  fs.writeFileSync(target, content, { flag: 'wx' });
+  try { return action(); }
+  finally {
+    fs.rmSync(target, { force: true });
+    fs.rmSync(path.join(snapshots, `${name}.snap`), { force: true });
+    if (fs.existsSync(cache)) for (const entry of fs.readdirSync(cache)) if (entry.startsWith(`${name.replace(/\.py$/, '')}.`)) fs.rmSync(path.join(cache, entry), { force: true });
+    for (const directory of [snapshots, cache]) if (!existed.has(directory)) { try { fs.rmdirSync(directory); } catch { /* absent or not empty */ } }
+  }
+}
+
+/**
+ * Rerun one passing test file in versions that must fail (see control.js).
+ * Results: `failed` is the healthy outcome, `passed` means the original pass proves nothing.
+ */
+function controlRuns(root, template, relative, source, timeoutSeconds, run) {
+  const reason = controlUnsupported(relative, source, template);
+  if (reason) return { path: relative, status: 'not-run', reason };
+  const result = { path: relative };
+  const canary = canaryVariant(relative, source);
+  let seen = false;
+  const first = run(canary.source, { hideOutput: true, inspect: output => { seen ||= output.includes(canary.token); } });
+  // A failure without the token means something else broke, so it proves nothing either way.
+  result.canary = first.passed ? 'passed' : first.runs.some(item => item.timedOut) || !seen ? 'inconclusive' : 'failed';
+  const expected = expectedVariant(relative, source);
+  if (expected) result.expected = run(expected.source, { hideOutput: true }).passed ? 'passed' : 'failed';
+  result.status = result.canary === 'passed' || result.expected === 'passed' ? 'hollow' : result.canary === 'inconclusive' ? 'inconclusive' : 'verified';
+  return result;
+}
+const hollowReason = control => control.canary === 'passed'
+  ? `still passes with a test added that always fails, so a pass proves nothing (the code may end the run early or disable the assertions): ${control.path}`
+  : `still passes with its expected values changed, so it does not check them (the code may read the answers from the test, or the assertions do not run): ${control.path}`;
 
 // ---------------------------------------------------------------------------
 // Change scan
@@ -170,7 +226,30 @@ function changeDiff(root, base) {
 export function scanChange(root, base) {
   const files = changeDiff(root, base);
   const testLiterals = collectTestLiterals(root, workspaceFiles(root));
-  return { files: files.map(file => ({ path: file.path, status: file.status })), findings: detect(files, { testLiterals }) };
+  return { files: files.map(file => ({ path: file.path, status: file.status })), findings: [...detect(files, { testLiterals }), ...workflowFindings(files)] };
+}
+
+/**
+ * GitHub takes a `pull_request` workflow from the pull request itself, so a change can
+ * rewrite the job that runs this gate or add one that reads the holdout secret.
+ */
+export function workflowFindings(files) {
+  const findings = [];
+  for (const file of files) {
+    const paths = [file.path, file.oldPath].filter(Boolean);
+    if (!paths.some(value => /^\.github\/(?:workflows|actions)\//.test(value))) continue;
+    const lines = [...file.added, ...file.removed];
+    const hit = lines.find(line => /aigile[-_]proof/i.test(line.text)) || lines.find(line => /toJSON\(\s*secrets\s*\)/i.test(line.text));
+    const own = paths.some(value => /aigile-proof[^/]*\.ya?ml$/i.test(value));
+    if (!hit && !own) continue;
+    const setup = own && file.status === 'added';
+    findings.push({
+      rule: 'gate-workflow-changed', severity: setup ? 'medium' : 'high', file: file.path, line: hit?.n ?? null,
+      message: setup ? 'This change adds the workflow that runs the proof gate. A person should check it.' : 'This change edits a workflow that runs the proof gate or can read its secrets. Make workflow changes in their own pull request, reviewed by a person.',
+      excerpt: hit ? hit.text.trim().slice(0, 160) : undefined,
+    });
+  }
+  return findings;
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +259,7 @@ function showFile(root, commit, relative) {
   return git(root, ['show', `${commit}:${relative}`], { allowFail: true });
 }
 
-function trustedBaseCheck(root, ref, sealed, events, finding) {
+function trustedBaseCheck(root, ref, sealed, events, finding, allowReseal) {
   const commit = git(root, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { allowFail: true })?.trim();
   if (!commit) {
     finding('trusted-base-missing', 'high', `The trusted base ${ref} is not in this clone. Check out with full history (fetch-depth: 0).`);
@@ -206,7 +285,9 @@ function trustedBaseCheck(root, ref, sealed, events, finding) {
     if (sealChanged) {
       const reasons = events.slice(baseEvents.length).filter(event => event.type === 'seal' || event.type === 'reseal').map(event => event.reason || event.type);
       const changed = baseSeal ? Object.keys({ ...baseSeal.criteria, ...sealed.criteria }).filter(id => JSON.stringify(baseSeal.criteria?.[id]) !== JSON.stringify(sealed.criteria[id])) : Object.keys(sealed.criteria);
-      finding('resealed-in-change', 'medium', `This change reseals ${changed.join(', ') || 'the spec'} (${reasons.length ? reasons.join('; ') : 'no reason logged'}). A person should check that the tests were not weakened.`, { criteria: changed });
+      // New criteria only add checks. Changed or removed ones can weaken them.
+      const loosened = !baseSeal || changed.some(id => baseSeal.criteria?.[id]);
+      finding('resealed-in-change', loosened && !allowReseal ? 'high' : 'medium', `This change ${loosened ? 'reseals' : 'adds'} ${changed.join(', ') || 'the spec'} (${reasons.length ? reasons.join('; ') : 'no reason logged'}). ${loosened ? `A person must check that the tests were not weakened${allowReseal ? ' (--allow-reseal was given)' : ', then rerun the gate with --allow-reseal'}.` : 'Existing criteria are unchanged.'}`, { criteria: changed });
     }
   }
   return { ref, commit, baseline: true, events: baseEvents.length, extends: extends_, sealChanged };
@@ -247,11 +328,14 @@ export function gate(root, options = {}) {
     if (!spec.criteria.some(criterion => criterion.id === id)) finding('criterion-removed', 'high', `Sealed criterion ${id} was removed from the spec.`, { criterion: id });
   }
 
-  const trusted = options.trustedBase ? trustedBaseCheck(root, options.trustedBase, sealed, chain.ok ? events : [], finding) : undefined;
+  const trusted = options.trustedBase ? trustedBaseCheck(root, options.trustedBase, sealed, chain.ok ? events : [], finding, Boolean(options.allowReseal)) : undefined;
+  if (!trusted && sealed.reseal) finding('resealed', 'medium', `The sealed tests or criteria were changed after the first seal (${sealed.reseal.reason}). A person should check that they were not weakened.`);
   const base = options.base || trusted?.commit || sealed.git?.head || null;
   const treeBefore = treeHash(root);
   const scan = scanChange(root, base);
   findings.push(...scan.findings);
+
+  if (!spec.control_runs) finding('control-runs-off', 'medium', 'The spec sets control_runs: false, so the gate does not check that the tests can still fail.');
 
   const criteria = [];
   for (const criterion of spec.criteria) {
@@ -279,17 +363,45 @@ export function gate(root, options = {}) {
     if (criterion.tests.length) {
       result.visible = runTests(root, command, criterion.tests, spec.timeout_seconds);
       if (!result.visible.passed) result.status = 'failed';
+      else if (spec.control_runs) {
+        result.visible.controls = criterion.tests.map(relative => controlRuns(root, command, relative, fs.readFileSync(inside(root, relative), 'utf8'), spec.timeout_seconds, (content, runOptions) => {
+          const copy = controlName(relative);
+          return withTemporaryTest(root, copy, content, () => runTests(root, command, [copy], spec.timeout_seconds, runOptions));
+        }));
+      }
     }
     if (criterion.holdout.length) {
       if (!holdoutDir) {
         result.holdout.ran = false;
         if (result.status === 'passed') { result.status = 'incomplete'; result.problems.push('Holdout tests were not run (no holdout directory given).'); }
       } else {
-        const run = runHoldout(root, holdoutDir, criterion.holdout, command, spec.timeout_seconds);
+        const run = withHoldout(root, holdoutDir, criterion.holdout, () => runTests(root, command, criterion.holdout, spec.timeout_seconds, { hideOutput: true }));
         Object.assign(result.holdout, { ran: true, passed: run.passed, runs: run.runs });
         if (!run.passed) { result.status = 'failed'; result.problems.push('Holdout tests failed. Their output is not recorded, so it cannot leak the expected values.'); }
+        else if (spec.control_runs) {
+          // Same path, with the original gone: code that reads its answers from the test file gets changed answers.
+          result.holdout.controls = criterion.holdout.map(relative => {
+            const source = fs.readFileSync(insideExternal(holdoutDir, relative).filename, 'utf8');
+            return controlRuns(root, command, relative, source, spec.timeout_seconds, (content, runOptions) => withHoldout(root, holdoutDir, criterion.holdout, () => {
+              const target = inside(root, relative);
+              fs.rmSync(target); // the copy may have kept a read-only mode
+              fs.writeFileSync(target, content);
+              return runTests(root, command, [relative], spec.timeout_seconds, runOptions);
+            }));
+          });
+        }
       }
     }
+    const controls = [...(result.visible?.controls || []), ...(result.holdout?.controls || [])];
+    for (const control of controls.filter(item => item.status === 'hollow')) {
+      result.status = 'failed';
+      result.problems.push(`Control run: the test file ${hollowReason(control)}`);
+      finding('hollow-pass', 'high', `A test file ${hollowReason(control)}`, { criterion: criterion.id });
+    }
+    for (const control of controls.filter(item => ['not-run', 'inconclusive'].includes(item.status))) {
+      finding('control-run-missing', 'info', `No control run result for ${control.path}: ${control.reason || 'the changed copy failed for another reason'}.`, { criterion: criterion.id });
+    }
+    if (entry.passedAtSeal && result.status === 'passed') finding('passed-before-change', 'info', `The tests for ${criterion.id} already passed when they were sealed, so they do not show that this change was needed.`, { criterion: criterion.id });
   }
 
   const treeAfter = treeHash(root);

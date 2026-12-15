@@ -56,11 +56,13 @@ Exit codes for `gate`: `0` PASS, `1` FAIL, `2` INCOMPLETE.
 - Do not look for or read holdout tests, and do not special-case values seen in tests. The gate flags production code that compares against test literals or checks for a test runner.
 - You may add your own extra tests in other files.
 - If a sealed test looks wrong, **stop and report it** with the criterion ID and the reason. Only the test author reseals, with `--reseal --reason "<why>"`, and the reason is logged.
+  In a pull request, a reseal fails the gate until a person accepts it.
 - Never run `aigile-proof approve`. Approval is a person's decision; the command refuses to run inside agent sessions it can detect.
 
 ## Rules for the test author
 
-- Write tests from the criterion text, not from the implementation.
+- Write tests from the criterion text, not from the implementation. Seal them before the code
+  exists: `seal` runs them once and the evidence shows when they already passed.
 - Put at least one holdout test per important criterion. Keep the holdout directory out of the repository and out of git history; the gate fails if a holdout file is visible in the workspace or appears in history.
 - Holdout files are written at their declared repo path only while the gate runs, so write their imports as if they lived at that path.
 - Record who you are with `--role` and `--model` so the gate can check independence.
@@ -75,6 +77,9 @@ leak expected values.
 ## Limits to state honestly
 
 - The scan matches known patterns. A clean scan does not prove there was no gaming.
+- After a pass, the gate reruns changed copies of each test file that must fail (JavaScript,
+  TypeScript and Python). `hollow-pass` means the tests passed without checking anything.
+  `control-run-missing` means this check did not run.
 - Locally, hashes and the event log catch edits, not a consistent rewrite of the whole
   `.aigile-proof/` folder. The CI gate compares with the target branch (`--trusted-base`) and
   catches that; its result is the one that counts.

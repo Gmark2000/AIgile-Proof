@@ -76,7 +76,7 @@ Reference templates in `.aigile-proof-core/templates/`:
 <details>
 <summary>Expand for full agent configuration</summary>
 
-<!-- Powered by AIgile Proof™ Core -->
+<!-- Adapted from BMAD-METHOD (MIT); see THIRD_PARTY_NOTICES.md -->
 
 # AIgile Proof Master
 
