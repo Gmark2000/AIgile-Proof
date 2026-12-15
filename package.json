@@ -1,6 +1,6 @@
 {
   "name": "aigile-proof",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic acceptance-test proof gate and git-history audit CLI for coding agents (SHA-256 sealed criteria, holdouts, control runs, test-gaming scan, CI attestation) plus a three-host Agile agent team for Claude Code, Codex, and GitHub Copilot.",
   "private": false,
   "license": "Apache-2.0",

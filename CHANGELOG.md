@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-15
 
 ### Security
 - Wrong code could get a clean PASS from the 0.1.0 gate by ending the test run early, by
@@ -55,6 +55,9 @@ All notable changes to this project are documented here. The format follows
   replaced six `AIgile Proof™ Core` headers, updated `package.json`/plugin descriptions and
   keywords to highlight the proof gate, reconciled `README.md` counts/paths/script notes, and
   fixed contradictory reporting guidance in `SECURITY.md`.
+- Fixed stale Python `__pycache__` bytecode during mutation runs by setting
+  `PYTHONDONTWRITEBYTECODE=1` and clearing matching `.pyc` files before and after mutating
+  `.py` sources.
 - The validation workflow now runs the test suite.
 
 ## [0.1.0] - 2026-11-27 (published 2026-12-11)
