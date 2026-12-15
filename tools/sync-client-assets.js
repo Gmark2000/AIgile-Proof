@@ -38,6 +38,7 @@ const workflowInputs = [
   'core/skills-portable/aigile-proof-workflow-creator/SKILL.md',
   'core/workflows/deterministic/bug-resolve.yaml',
   'core/workflows/deterministic/feature-delivery.yaml',
+  'core/workflows/deterministic/proof-delivery.yaml',
   'core/workflows/deterministic/security-remediation.yaml',
   'core/workflows/deterministic/pr-quality-gate.yaml',
   'docs/workflows.md',

@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "AIgile Proof for GitHub Copilot.",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "plugins": [
     {
       "name": "aigile-proof",
       "source": "./copilot-plugin",
       "description": "AIgile Proof for GitHub Copilot — sealed acceptance-test proof gate, test-gaming audit, and specialist Agile agent team.",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": {
         "name": "Mark Gozner",
         "url": "https://github.com/Gmark2000"

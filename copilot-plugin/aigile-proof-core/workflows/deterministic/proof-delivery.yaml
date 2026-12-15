@@ -1,0 +1,54 @@
+schemaVersion: 1
+workflow:
+  id: proof-delivery
+  name: Proof-Bound Feature Delivery
+  description: Deterministic Agile delivery where QA seals acceptance tests before coding, the scheduler verifies a live AIgile Proof PASS before advancing past QA, and draft PR publication requires an Ed25519-signed human approval bound to the exact proof digest and working tree.
+  inputs:
+    feature:
+      type: string
+      required: true
+      description: Feature identifier, user story key, or requirement summary.
+  snapshotPaths: [src]
+  sequence:
+    - id: spec-seal
+      agent: qa
+      instructions: Author or import acceptance criteria into .aigile-proof/spec.yaml, write pre-code visible and holdout tests, and run `aigile-proof seal --role qa`.
+      requires: ['input:feature']
+      creates: [seal-record]
+      capabilities: [requirements-structuring, test-authoring]
+      guard: evidence
+      approval: none
+      maxRetries: 2
+      binding: none
+    - id: implement
+      agent: dev
+      instructions: Wait for explicit scope approval. Implement the approved feature under src/ without modifying sealed tests. Do not push or publish.
+      requires: [seal-record]
+      creates: [change-summary]
+      capabilities: [workspace-edit, authorized-local-tests]
+      guard: evidence
+      approval: scope
+      maxRetries: 2
+      binding: code
+      writesCode: true
+    - id: proof-gate
+      agent: qa
+      instructions: Independently run `aigile-proof gate` (with holdouts, control runs, and optional --mutate). This step cannot advance unless the live proof state on disk is PASS and matches the current working tree.
+      requires: [seal-record, change-summary]
+      creates: [proof-report]
+      capabilities: [independent-review, authorized-local-tests]
+      guard: proof-pass
+      approval: none
+      maxRetries: 2
+      binding: code
+    - id: publish
+      agent: devops
+      instructions: Wait for an Ed25519-signed human approval (`aigile-proof approve --by <name> --sign-key <key>`) and explicit publication scope approval before opening one draft PR.
+      requires: [change-summary, proof-report]
+      creates: [pr-record]
+      capabilities: [authorized-branch-push, authorized-draft-pr]
+      guard: proof-pass
+      requireSignedProof: true
+      approval: publish
+      maxRetries: 2
+      binding: code

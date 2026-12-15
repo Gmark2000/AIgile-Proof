@@ -9,8 +9,8 @@ authors:
 repository-code: "https://github.com/Gmark2000/AIgile-Proof"
 url: "https://www.npmjs.com/package/aigile-proof"
 license: Apache-2.0
-version: "0.1.0"
-date-released: "2026-12-11"
+version: "0.2.0"
+date-released: "2026-12-15"
 abstract: >-
   Deterministic acceptance-test proof gate and git-history audit CLI for coding
   agents (SHA-256 sealed criteria, out-of-repo holdouts, control runs,

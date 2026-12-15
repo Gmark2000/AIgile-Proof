@@ -20,6 +20,7 @@ aigile-proof doctor
 Bundled deterministic templates:
 - `bug-resolve`: PM scope (`scope`) → Dev implementation (`fix`, scope approval) → QA verification (`review`) → DevOps draft PR (`draft-pr`, publish approval)
 - `feature-delivery`: PO story (`story`) → Architect design (`design`) → Dev implementation (`implement`, scope approval) → QA verification (`verify`) → Security audit (`audit`) → DevOps draft PR (`draft-pr`, publish approval)
+- `proof-delivery`: QA spec & test sealing (`spec-seal`) → Dev implementation (`implement`, scope approval, `writesCode: true`) → QA live proof gate (`proof-gate`, `guard: proof-pass` verified against `.aigile-proof/evidence/latest.json` and current working tree) → DevOps draft PR (`publish`, `guard: proof-pass`, `requireSignedProof: true`, requiring an Ed25519-signed human approval before advancing)
 - `security-remediation`: Security triage (`triage`) → Dev remediation (`remediate`, scope approval) → QA verification (`verify-fix`) → DevOps draft PR (`draft-pr`, publish approval)
 - `pr-quality-gate`: Architect review (`architecture-check`) → Security review (`security-check`) → QA quality verdict (`quality-verdict`)
 

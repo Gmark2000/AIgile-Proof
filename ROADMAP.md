@@ -13,20 +13,23 @@ AIgile Proof's goal is one thing done well: **acceptance evidence that is hard f
 - The `aigile-proof-acceptance` skill for Claude Code, Codex and Copilot.
 - GitHub Action: gate rerun with holdout tests from a secret, trusted-base check against the target branch, pull request comment, job summary, evidence artifact and optional signed attestation (`aigile-proof ci init`, `holdout pack`).
 
-## Done since 0.1.0
+## Done in 0.2.0
 
-- Control runs: a pass counts only if changed copies of the same tests fail.
-- Pull requests that change sealed criteria fail until a person accepts them.
-- The orchestrators use the proof gate.
+- Control runs: a pass counts only if changed copies of the same tests fail (`hollow-pass`).
+- Pull requests that change or remove sealed criteria fail until a person accepts them (`--allow-reseal` / `reseal-approved`), and changes to the gate workflow are flagged (`gate-workflow-changed`).
+- Diff-scoped per-criterion mutation checking (`aigile-proof gate --mutate`) for changed JS/TS/Python lines, catching vacuous smoke tests (`vacuous-tests`).
+- Universal spec importer (`aigile-proof spec import`) for GitHub Spec Kit, OpenSpec, AWS Kiro, and Markdown with `--merge` support.
+- Cryptographic Ed25519 human sign-off (`aigile-proof keygen`, `approve --sign-key --ack-risks`, `verify --require-signed`).
+- Proof-bound deterministic workflows (`guard: proof-pass`, `requireSignedProof: true`) and the bundled `proof-delivery` template.
+- Both orchestrators seal tests before implementation and use the proof gate decision.
 
 ## Next
 
-1. **Mutation check per criterion.** Mutate the changed lines and require each criterion's tests to catch the mutants, so vacuous tests fail (Stryker, mutmut when present).
-2. **First run on GitHub.** Run the tagged `v0` action on a live pull request in a sample repository and verify a signed attestation with `gh attestation verify` (it is covered by local runner tests only).
-3. **Cross-vendor independence.** Route test authoring and implementation to different hosts (for example Codex writes tests, Claude Code implements) and record it in the evidence.
-4. **Spec importers.** Turn Spec Kit, Kiro and OpenSpec requirements into criterion IDs.
-5. **Judge results outside the tested process.** Control runs catch the known ways to fake a pass, not code written to recognise them.
-6. **MCP server.** Expose `seal`, `gate`, `audit` and `evidence` as MCP tools for any MCP host.
+1. **First run on GitHub.** Run the tagged `v0` / `v0.2.0` action on a live pull request in a sample repository and verify a signed attestation with `gh attestation verify` (it is covered by local runner tests only).
+2. **Judge results outside the tested process.** Run tests inside a network-closed container or separate privilege boundary so code under test cannot read holdouts or recognise control runs.
+3. **Full AST mutation adapters.** Optional integration with Stryker / mutmut alongside the built-in fast diff-scoped mutator.
+4. **Cross-vendor independence.** Route test authoring and implementation to different hosts (for example Codex writes tests, Claude Code implements) and record it in the evidence.
+5. **MCP server.** Expose `seal`, `gate`, `audit`, `verify`, and `evidence` as MCP tools for any MCP host.
 
 ## Later
 

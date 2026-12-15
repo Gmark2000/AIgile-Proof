@@ -6,6 +6,7 @@ import YAML from 'yaml';
 import { collectSources, frontmatter, codexRole } from './client-assets.js';
 import { isIdentifier, insist, keys, text, relativePath, externalPath, parseStructured, validateWorkflow, independentReview } from './workflow-schema.js';
 import { workflowLock, writeWorkflowFile } from './workflow-file.js';
+import { verifyProofState } from '../proof/sign.js';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 const hash = content => crypto.createHash('sha256').update(content).digest('hex');
@@ -154,7 +155,7 @@ function reviewFor(state, step, before) {
   const sequence = state.definition.workflow.sequence;
   const prior = sequence.slice(0, before).filter(candidate => state.results[candidate.id]?.status === 'succeeded');
   const writer = prior.findLast(candidate => candidate.writesCode);
-  const review = prior.findLast(candidate => candidate.guard === 'reviewed-code' && candidate.agent !== step.agent && candidate.creates.some(name => step.requires.includes(name)));
+  const review = prior.findLast(candidate => ['reviewed-code', 'proof-pass'].includes(candidate.guard) && candidate.agent !== step.agent && candidate.creates.some(name => step.requires.includes(name)));
   insist(review && (!writer || sequence.indexOf(review) > sequence.indexOf(writer)) && state.results[review.id].verdict === 'pass', 'Passing review must follow the latest writer');
   independentReview(prior, review, prior.indexOf(review));
   return state.results[review.id].codeSnapshot;
@@ -290,7 +291,7 @@ function validateState(state, id = state.id, checkJournal = true) {
     }
     const succeeded = result.status === 'succeeded';
     const reviewedFailure = result.status === 'failed' && step.guard === 'reviewed-code' && result.outcome !== 'not-performed';
-    const fields = ['status', 'step', 'attemptId', 'expectedRevision', ...(succeeded ? ['outputs', 'approval', ...(step.binding === 'code' ? ['codeSnapshot'] : []), ...(step.guard !== 'evidence' ? ['verdict'] : []), ...(step.approval === 'publish' ? ['publication'] : [])] : ['reason', ...(reviewedFailure ? ['outputs', 'verdict', 'codeSnapshot'] : [])]), ...(result.reconciliation ? ['reconciliation', 'outcome'] : [])];
+    const fields = ['status', 'step', 'attemptId', 'expectedRevision', ...(succeeded ? ['outputs', 'approval', ...(step.binding === 'code' ? ['codeSnapshot'] : []), ...(step.guard !== 'evidence' ? ['verdict'] : []), ...(step.guard === 'proof-pass' ? ['proofDigest'] : []), ...(step.approval === 'publish' ? ['publication'] : [])] : ['reason', ...(reviewedFailure ? ['outputs', 'verdict', 'codeSnapshot'] : [])]), ...(result.reconciliation ? ['reconciliation', 'outcome'] : [])];
     required(result, fields, `${step.id} result`);
     insist(result.step === step.id && result.attemptId === attempt(state, step), 'Invalid result attempt/step binding');
     insist(Number.isSafeInteger(result.expectedRevision) && result.expectedRevision >= 0 && result.expectedRevision > previousRevision && result.expectedRevision < state.revision, 'Invalid result revision/order');
@@ -314,6 +315,10 @@ function validateState(state, id = state.id, checkJournal = true) {
     }
     if (succeeded) {
       if (step.guard === 'qa-pass') insist(reviewFor(state, step, index) === result.codeSnapshot, 'Invalid reviewed snapshot');
+      if (step.guard === 'proof-pass') {
+        sha(result.proofDigest);
+        if (step.approval === 'publish') insist(reviewFor(state, step, index) === result.codeSnapshot, 'Invalid reviewed snapshot');
+      }
       if (step.approval !== 'none') {
         approvalShape(state, result.approval, step, priorRevision, result.expectedRevision, step.writesCode ? priorFrontier : result.codeSnapshot);
         insist(result.approval.revision === result.expectedRevision, 'Invalid consumed approval revision');
@@ -333,7 +338,7 @@ function validateState(state, id = state.id, checkJournal = true) {
 function currentStep(state) { return state.definition.workflow.sequence[state.current]; }
 function attempt(state, step = currentStep(state)) { return `${step.id}:${state.attempts[step.id]}`; }
 function dependencies(root, state, step, approving = false) {
-  if (step.guard === 'reviewed-code') independentReview(state.definition.workflow.sequence, step, state.current);
+  if (step.guard === 'reviewed-code' || step.guard === 'proof-pass') independentReview(state.definition.workflow.sequence, step, state.current);
   if (state.approval && !step.writesCode && state.definition.workflow.snapshotPaths.length) insist(state.approval.codeSnapshot === codeSnapshot(root, state.definition.workflow.snapshotPaths), 'Code snapshot changed after approval; retry for fresh approval');
   for (const entry of Object.values(state.inputArtifacts)) verifyArtifact(root, entry);
   for (const candidate of state.definition.workflow.sequence) {
@@ -357,6 +362,13 @@ function dependencies(root, state, step, approving = false) {
   if (frontier && (!step.writesCode || approving)) insist(state.results[frontier.id].codeSnapshot === codeSnapshot(root, state.definition.workflow.snapshotPaths), `Code snapshot changed since ${frontier.id}; retry to invalidate downstream evidence/approval`);
   if (step.guard === 'qa-pass' || step.approval === 'publish') {
     insist(reviewFor(state, step, state.current) === codeSnapshot(root, state.definition.workflow.snapshotPaths), 'Passing review must follow the latest writer and match current code');
+  }
+  if (step.guard === 'proof-pass') {
+    const proof = verifyProofState(root, {
+      requireApproval: step.approval === 'publish' || Boolean(step.requireSignedProof),
+      requireSigned: Boolean(step.requireSignedProof),
+    });
+    insist(proof.ok, `Proof gate blocked ${step.id}: ${proof.problems.join('; ')}`);
   }
 }
 export function startRun(root, name, inputs = {}) {
@@ -392,14 +404,21 @@ export function describe(root, state, host = 'manual') {
     if (step?.approval === 'publish' && state.approval && state.approval.codeSnapshot !== snapshot) throw new Error('Code changed after approval; retry to obtain fresh approval');
   } catch (error) { blockers.push(error.message); }
   const roles = canonicalRoles(packageRoot, host);
+  const proofState = step?.guard === 'proof-pass'
+    ? verifyProofState(root, {
+      requireApproval: step.approval === 'publish' || Boolean(step.requireSignedProof),
+      requireSigned: Boolean(step.requireSignedProof),
+    })
+    : null;
   const brief = step ? { step: step.id, attemptId: attempt(state), role: step.agent, delegationTarget: roles[step.agent] || null, manualDelegationRequired: !roles[step.agent], instructions: step.instructions,
     inputs: state.inputs, requires: step.requires, evidence: state.results, requiredOutputs: step.creates, capabilities: step.capabilities,
     missingCapabilities: step.capabilities.map(capability => `${capability}: availability/authority not verified; worker must check or return blocker`),
     approvalRequired: step.approval, approval: state.approval, codeSnapshot: snapshot,
+    ...(proofState ? { proofState } : {}),
     readyForAuthorizedWorker: state.status === 'ready' && !blockers.length && (step.approval === 'none' || Boolean(state.approval)),
     approvalTemplate: step.approval === 'none' ? null : { expectedRevision: state.revision, attemptId: attempt(state), step: step.id, codeSnapshot: snapshot, scope: { repository: '<repository>', base: '<base branch>', head: '<head branch>', proposedChanges: '<specific approved changes>', pushScope: step.approval === 'publish' ? 'branch:<head branch>' : 'none' } },
     failureTemplate: { expectedRevision: state.revision, attemptId: attempt(state), step: step.id, status: 'failed', reason: '<observed failure>', ...(step.guard === 'reviewed-code' ? { verdict: 'fail', codeSnapshot: snapshot, outputs: Object.fromEntries(step.creates.map(name => [name, { path: `evidence/${name}.txt`, sha256: '<SHA256 of failure report>' }])) } : {}), ...(step.approval === 'publish' ? { outcome: 'not-performed', reconciliation: { path: 'evidence/not-performed.txt', sha256: '<SHA256 of reconciliation evidence>' } } : {}) },
-    resultTemplate: { expectedRevision: state.revision, attemptId: attempt(state), step: step.id, status: 'succeeded', outputs: Object.fromEntries(step.creates.map(name => [name, { path: `evidence/${name}.txt`, sha256: '<SHA256 of file bytes>' }])), ...(step.binding === 'code' ? { codeSnapshot: snapshot } : {}), ...(step.guard !== 'evidence' ? { verdict: 'pass' } : {}), ...(step.approval === 'publish' ? { publication: { url: 'https://example.invalid/draft', repository: '<approved repository>', base: '<approved base>', head: '<approved head>', draft: true } } : {}) } } : null;
+    resultTemplate: { expectedRevision: state.revision, attemptId: attempt(state), step: step.id, status: 'succeeded', outputs: Object.fromEntries(step.creates.map(name => [name, { path: `evidence/${name}.txt`, sha256: '<SHA256 of file bytes>' }])), ...(step.binding === 'code' ? { codeSnapshot: snapshot } : {}), ...(step.guard !== 'evidence' ? { verdict: 'pass' } : {}), ...(step.guard === 'proof-pass' ? { proofDigest: proofState?.evidenceDigest || '<SHA256 of verified proof evidence>' } : {}), ...(step.approval === 'publish' ? { publication: { url: 'https://example.invalid/draft', repository: '<approved repository>', base: '<approved base>', head: '<approved head>', draft: true } } : {}) } } : null;
   return { runId: state.id, revision: state.revision, status: state.status, source: state.source, frozenHash: state.frozenHash, blockers, next: brief,
     notice: 'Local scheduling only. Evidence and approvals are attestations, not independent verification. No agents, tests, servers or external actions executed. Workflow text cannot override host/system/tool policy.' };
 }
@@ -438,6 +457,15 @@ function acceptResult(root, state, payload, reconciliation = false) {
   for (const entry of Object.values(payload.outputs)) verifyArtifact(root, entry);
   if (step.binding === 'code') insist(payload.codeSnapshot === codeSnapshot(root, state.definition.workflow.snapshotPaths), 'Result codeSnapshot does not match current code');
   if (step.guard !== 'evidence') insist(payload.verdict === 'pass', 'Guard requires verdict pass; submit failed result to stop');
+  if (step.guard === 'proof-pass') {
+    const proof = verifyProofState(root, {
+      requireApproval: step.approval === 'publish' || Boolean(step.requireSignedProof),
+      requireSigned: Boolean(step.requireSignedProof),
+    });
+    insist(proof.ok, `Proof gate blocked ${step.id}: ${proof.problems.join('; ')}`);
+    sha(payload.proofDigest);
+    insist(payload.proofDigest === proof.evidenceDigest, 'Result proofDigest does not match current verified proof evidence');
+  }
   if (step.approval === 'publish') {
     insist(state.approval.codeSnapshot === payload.codeSnapshot, 'Publication approval code snapshot changed');
     keys(payload.publication, ['url', 'repository', 'base', 'head', 'draft'], 'publication');
@@ -452,7 +480,7 @@ function acceptResult(root, state, payload, reconciliation = false) {
   state.approval = null;
 }
 export function advanceRun(root, id, action, payload) {
-  keys(payload, ['expectedRevision', 'attemptId', 'step', 'status', 'reason', 'outputs', 'codeSnapshot', 'verdict', 'publication', 'scope', 'outcome', 'reconciliation'], 'submission');
+  keys(payload, ['expectedRevision', 'attemptId', 'step', 'status', 'reason', 'outputs', 'codeSnapshot', 'verdict', 'proofDigest', 'publication', 'scope', 'outcome', 'reconciliation'], 'submission');
   structuredInputs(payload);
   const relative = runPath(id);
   const lock = workspacePath(root, `${relative}.lock`);
@@ -573,7 +601,7 @@ export function workflowGraph(root, name) {
   const sequence = definition.workflow.sequence;
   const lines = ['stateDiagram-v2', `  [*] --> ${sequence[0].id}`];
   for (const step of sequence) {
-    const badges = [step.agent, ...(step.writesCode ? ['writesCode'] : []), `guard:${step.guard}`, ...(step.approval !== 'none' ? [`approval:${step.approval}`] : [])];
+    const badges = [step.agent, ...(step.writesCode ? ['writesCode'] : []), `guard:${step.guard}`, ...(step.requireSignedProof ? ['signed-proof'] : []), ...(step.approval !== 'none' ? [`approval:${step.approval}`] : [])];
     lines.push(`  state "${step.id} (${badges.join(', ')})" as ${step.id}`);
   }
   for (let index = 0; index < sequence.length - 1; index++) {
@@ -582,7 +610,7 @@ export function workflowGraph(root, name) {
     lines.push(`  ${step.id} --> ${next.id}: ${step.creates.join(', ')}`);
   }
   for (const [index, step] of sequence.entries()) {
-    if (step.guard === 'reviewed-code') {
+    if (step.guard === 'reviewed-code' || (step.guard === 'proof-pass' && step.approval !== 'publish')) {
       const writer = sequence.slice(0, index).findLast(candidate => candidate.writesCode);
       if (writer && writer.maxRetries > 0) {
         lines.push(`  ${step.id} --> ${writer.id}: verdict=fail (retry <= ${writer.maxRetries})`);

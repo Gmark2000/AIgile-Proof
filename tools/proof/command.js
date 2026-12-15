@@ -3,16 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { insist } from '../shared/workflow-schema.js';
 import { loadSpec, specTemplate } from './spec.js';
+import { importSpec } from './importer.js';
 import { seal, gate, approve } from './gate.js';
+import { generateKeypair, verifyProofState } from './sign.js';
 import { audit, renderAudit } from './audit.js';
 import { inside, readInside, writeAtomic, specFile, evidenceDir, readEvents, verifyEvents } from './store.js';
 import { packHoldout, unpackHoldout, secretLimit } from './holdout.js';
 import { commentOnPullRequest, predicateFor, workflowTemplate } from './github.js';
 
-export const proofCommands = ['spec', 'seal', 'gate', 'approve', 'evidence', 'audit', 'holdout', 'ci'];
+export const proofCommands = ['spec', 'seal', 'gate', 'approve', 'verify', 'keygen', 'evidence', 'audit', 'holdout', 'ci'];
 
-const valueOptions = new Set(['actor', 'role', 'model', 'holdout', 'reason', 'only', 'base', 'trusted-base', 'fail-on', 'by', 'note', 'last', 'range', 'diff', 'out', 'repo', 'pr', 'archive-env']);
-const booleanOptions = new Set(['json', 'reseal', 'allow-reseal', 'force', 'agent-only']);
+const valueOptions = new Set(['actor', 'role', 'model', 'holdout', 'reason', 'only', 'base', 'trusted-base', 'fail-on', 'by', 'note', 'last', 'range', 'diff', 'out', 'repo', 'pr', 'archive-env', 'from', 'max-mutants', 'sign-key', 'pub', 'authorized-key']);
+const booleanOptions = new Set(['json', 'reseal', 'allow-reseal', 'force', 'agent-only', 'merge', 'mutate', 'ack-risks', 'require-approval', 'require-signed']);
 
 export function parseOptions(argv) {
   const options = {};
@@ -37,6 +39,8 @@ const camel = options => Object.fromEntries(Object.entries(options).map(([key, v
 export const proofHelp = `
 Proof commands (acceptance evidence that is hard for an agent to fake):
   spec init [--force]     Write ${specFile} with criterion IDs to fill in
+  spec import <path> [--from auto|spec-kit|openspec|kiro|markdown] [--merge] [--force]
+                          Import criteria with source locators from Spec Kit, OpenSpec, Kiro, or Markdown
   spec check              Validate the spec
   seal                    Hash-lock each criterion's tests (run by the test author)
       --actor --role --model   Who wrote the tests (recorded for the independence check)
@@ -44,10 +48,16 @@ Proof commands (acceptance evidence that is hard for an agent to fake):
       --reseal --reason "<why>" [--only AC-1,AC-2]   Change sealed criteria, with a recorded reason
   gate                    Verify seals, run visible and holdout tests, scan the change, write evidence
       --holdout <dir> --base <ref> --fail-on high|medium|info --actor --role --model --json
+      --mutate [--max-mutants 12]   Run diff-scoped per-criterion mutation checks on changed production lines
       --trusted-base <ref>     In CI: check proof state against the target branch (append-only log, reseals)
       --allow-reseal           A person has checked the reseal in this change; report it without failing
       Exit code: 0 PASS, 1 FAIL, 2 INCOMPLETE (holdout tests not run)
-  approve --by "<name>" [--note "..."]   A person approves the latest PASS (refused inside agent sessions)
+  keygen --out <priv.pem> --pub <pub.pem> [--force]
+                          Generate an Ed25519 key pair (private key 0600) for cryptographic human sign-off
+  approve --by "<name>" [--sign-key <priv.pem>] [--ack-risks] [--note "..."]
+                          A person approves the latest PASS (refused inside agent sessions; requires --ack-risks on risk findings)
+  verify [--require-approval] [--require-signed] [--authorized-key <pub.pem|dir>] [--json]
+                          Independently verify event log chain, latest PASS digest, working tree, and Ed25519 signatures
   evidence [--json]       Print the latest evidence report
   audit                   Scan past commits for test-gaming patterns; no setup needed
       --last <n> (default 20) --range <a..b> --diff <ref> --agent-only --fail-on <severity> --json --out <file>
@@ -83,6 +93,7 @@ export async function proofCommand(root, command, argv) {
   const settings = camel(options);
   if (settings.only) settings.only = settings.only.split(',').map(value => value.trim()).filter(Boolean);
   if (settings.last !== undefined) { settings.last = Number(settings.last); insist(Number.isInteger(settings.last), '--last must be a whole number'); }
+  if (settings.maxMutants !== undefined) { settings.maxMutants = Number(settings.maxMutants); insist(Number.isInteger(settings.maxMutants) && settings.maxMutants >= 1 && settings.maxMutants <= 100, '--max-mutants must be an integer from 1 to 100'); }
 
   if (command === 'spec') {
     const action = positional[0] || 'check';
@@ -93,7 +104,14 @@ export async function proofCommand(root, command, argv) {
       print(json ? { created: specFile } : `Created ${specFile}. Fill in the criteria, have the test author write the tests, then run \`aigile-proof seal\`.`, json);
       return 0;
     }
-    insist(action === 'check', `Unknown spec action: ${action} (use init or check)`);
+    if (action === 'import') {
+      const sourcePath = positional[1];
+      insist(sourcePath, 'Use `aigile-proof spec import <file-or-dir> [--from auto|spec-kit|openspec|kiro|markdown] [--merge] [--force]`');
+      const result = importSpec(root, sourcePath, { from: settings.from || 'auto', merge: Boolean(options.merge), force: Boolean(options.force) });
+      print(json ? result : `Imported ${result.total} criteria (${result.added} added, ${result.updated} updated, ${result.kept} kept) from ${result.format} into ${result.specFile}.`, json);
+      return 0;
+    }
+    insist(action === 'check', `Unknown spec action: ${action} (use init, import, or check)`);
     const spec = loadSpec(root);
     const missing = spec.criteria.filter(criterion => !criterion.tests.length && !criterion.holdout.length).map(criterion => criterion.id);
     print(json ? { valid: true, criteria: spec.criteria.length, withoutTests: missing } : `${specFile} is valid: ${spec.criteria.length} criteria${missing.length ? `; without tests yet: ${missing.join(', ')}` : ''}.`, json);
@@ -110,10 +128,33 @@ export async function proofCommand(root, command, argv) {
     print(json ? result.evidence : gateSummary(result), json);
     return { PASS: 0, FAIL: 1, INCOMPLETE: 2 }[result.evidence.decision];
   }
+  if (command === 'keygen') {
+    const result = generateKeypair({ privatePath: settings.out, publicPath: settings.pub, force: Boolean(options.force) });
+    print(json ? result : `Generated Ed25519 signing key (${result.fingerprint.slice(0, 16)}).\nPrivate key (0600): ${result.privatePath}\nPublic key: ${result.publicPath}`, json);
+    return 0;
+  }
   if (command === 'approve') {
     const result = approve(root, settings);
-    print(json ? result.event : `Approved evidence ${result.evidence.slice(0, 16)} as ${result.event.by.human}.`, json);
+    const sigNote = result.event.signature ? ` (signed ed25519 ${result.event.signature.fingerprint.slice(0, 16)})` : '';
+    print(json ? result.event : `Approved evidence ${result.evidence.slice(0, 16)} as ${result.event.by.human}${sigNote}.`, json);
     return 0;
+  }
+  if (command === 'verify') {
+    const result = verifyProofState(root, {
+      requireApproval: Boolean(options['require-approval']),
+      requireSigned: Boolean(options['require-signed']),
+      authorizedKeyPath: settings.authorizedKey || null,
+    });
+    if (json) print(result, true);
+    else if (result.ok) {
+      const approvalNote = result.approvals.length
+        ? `${result.approvals.length} approval(s), signed: ${result.signed ? 'yes' : 'no'}`
+        : 'no approvals yet';
+      console.log(`AIgile Proof verify: OK (${result.decision}, evidence ${result.evidenceDigest.slice(0, 16)}, ${approvalNote}).`);
+    } else {
+      console.log(`AIgile Proof verify: FAILED\n${result.problems.map(item => `  - ${item}`).join('\n')}`);
+    }
+    return result.ok ? 0 : 1;
   }
   if (command === 'evidence') {
     const data = readInside(root, `${evidenceDir}/${json ? 'latest.json' : 'latest.md'}`);
