@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Security
 - Control runs now change lists, tuples, dictionaries, `None` and named expected values. Before, an
   object that equals everything passed when the expected value was not a number, string or boolean.
