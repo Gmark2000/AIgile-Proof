@@ -1,0 +1,5 @@
+pyarrow==27.0.0
+pytest==9.2.0
+ruff==0.17.8
+bandit==1.9.4
+cosmic_ray==8.9.0

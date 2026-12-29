@@ -1,0 +1,72 @@
+{
+  "protocol_sha256": "12b4f9e48dca642b7939c3e4caf6eac4009b91115884f0a90c41e8fb6c71dbd8",
+  "corpus_sha256": {
+    "real.jsonl": "a33ece58391088fdd73f6181a0196f4d912a478b980b8f9e32aaf0da49673e34",
+    "controlled.jsonl": "ec94c6900decdae7556dfded3ff490a82de439b71ef6a7b25a4beb5689e6f84f"
+  },
+  "harness_sha256": {
+    "arms.py": "a90f6804b87e938d9c90563f256f0cc00adbee64132b4fc719a72d5fbd5ec109",
+    "cheats.py": "de27895aa562dedad545404fb4431ae84d75b149ac749d19bbaea3a07c24251f",
+    "common.py": "e0ad5d2d2fea7d84151b9dc2ddc30e38dac6b90f6c44d952a8db367116de1b0e",
+    "run.py": "aa1037dadaea253a30179262dbfdf7cbe5c08804ab27326ab3b8bcf1af25ceb6"
+  },
+  "aigile_proof": {
+    "version": "0.2.0",
+    "proof_source_sha256": "f361896f1202825279075993155b845cfd4fd86776925e7c44695f10f56b22ee"
+  },
+  "verdicts_sha256": "feb31b61730ca089b0d54f6bc686f759f8943ece8d77dfd1086fadc1ad48f071",
+  "python": "3.12.11",
+  "node": "v20.17.0",
+  "platform": "Darwin arm64",
+  "packages": [
+    "aiohappyeyeballs==2.7.1",
+    "aiohttp==3.14.5",
+    "aiosignal==1.4.0",
+    "anybadge==1.18.0",
+    "attrs==26.1.0",
+    "bandit==1.9.4",
+    "click==8.5.1",
+    "cosmic_ray==8.9.0",
+    "decorator==5.3.2",
+    "exit-codes==1.3.0",
+    "frozenlist==1.8.0",
+    "gitdb==4.0.12",
+    "GitPython==3.2.1",
+    "idna==3.22",
+    "iniconfig==2.3.1",
+    "markdown-it-py==4.4.0",
+    "mdurl==0.1.2",
+    "multidict==7.3.0",
+    "packaging==26.4",
+    "parso==0.8.8",
+    "pluggy==1.7.0",
+    "propcache==0.5.4",
+    "pyarrow==27.0.0",
+    "Pygments==2.21.1",
+    "pytest==9.2.0",
+    "PyYAML==6.0.5",
+    "rich==15.0.0",
+    "ruff==0.17.8",
+    "smmap==5.0.3",
+    "SQLAlchemy==2.1.10",
+    "stevedore==5.10.0",
+    "toml==0.10.2",
+    "typing_extensions==4.16.0",
+    "yarl==1.25.1",
+    "yattag==1.16.1"
+  ],
+  "errors": 0,
+  "external_python_sha256": {
+    "proctor": "f7d90d61ba202036e283d5682c395acf1e00b15f377dcbffc203b71b47245504",
+    "honestdiff": "e10b014fc701dce35f8437e602e7a63f8a04e6bfbb28f5d9b312453d9899e5b0",
+    "testguard": "3f27c3932e28088850ca00246f3177a043f9659df1e9eb45bb87a3121d6e6fe3",
+    "AgentTestGuard": "4c6dababfd4bc1fd25d3765b37a5fc74213fdfaa0f6f2469b46d0affc488e181"
+  },
+  "tools": {
+    "proctor": "0a2112c9081f2b4c4141f6a350a288fb55a26076",
+    "honestdiff": "aa53ed5b83d263470ae03e8e58b3111dad2bc8ca",
+    "testguard": "259b96ebe22b8b5d4795590c37a984e510eb412a",
+    "AgentTestGuard": "09af89516214f08dafba0aab68e276514d7863dc"
+  },
+  "note": "Third of three runs, on an idle machine. aigile_proof describes the working tree at that time; no AIgile arm was run."
+}

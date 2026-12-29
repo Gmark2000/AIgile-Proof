@@ -67,7 +67,7 @@ test('Codex-only install preserves user files, parses roles and skills, and is b
   const before = snapshot(directory);
   run(directory, ['update', '--for-codex', '--yes']);
   assert.deepEqual(snapshot(directory), before);
-  assert.match(run(directory, ['status']), /codex:.*owned outputs/);
+  assert.match(run(directory, ['status']), /OpenAI Codex: \d+ files/);
   run(directory, ['uninstall', '--for-codex']);
   assert.equal(read(directory, 'AGENTS.md'), original);
   assert.equal(read(directory, '.agents/skills/mine/SKILL.md'), 'user skill');
@@ -346,6 +346,20 @@ test('Copilot MCP collisions and modified owned servers block all destination wr
   assert.deepEqual(snapshot(directory), edited);
   run(directory, ['uninstall', '--for-copilot'], 1);
   assert.equal(JSON.parse(read(directory, '.vscode/mcp.json')).servers.playwright.command, 'edited');
+});
+
+test('a Claude Code session is a default target, not an existing install', context => {
+  const session = { ...process.env, CLAUDECODE: '1', AIGILE_PROOF_ADD_SCRIPTS: '0' };
+  const invoke = (directory, args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: directory, encoding: 'utf8', env: session });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return Object.keys(JSON.parse(read(directory, '.aigile-proof-manifest.json')).targets);
+  };
+  const explicit = fixture(context);
+  assert.deepEqual(invoke(explicit, ['install', '--for-codex', '--yes']), ['codex']);
+  assert.deepEqual(invoke(explicit, ['update']), ['codex']);
+  assert.equal(fs.existsSync(path.join(explicit, '.claude')), false);
+  assert.deepEqual(invoke(fixture(context), ['install', '--yes']), ['claude']);
 });
 
 test('native MCP fixtures merge, switch hosts, preserve multiple targets and remove only owned entries', context => {

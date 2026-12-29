@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { insist } from '../shared/workflow-schema.js';
 import { loadSpec, criterionDigest, commandFor } from './spec.js';
 import {
-  proofDir, specFile, sealFile, eventsFile, evidenceDir, sha256, digest, inside, fileHash, insideExternal,
-  appendEvent, readEvents, verifyEvents, git, gitHead, workspaceFiles, treeHash, readJson, writeJson, writeAtomic,
+  proofDir, specFile, sealFile, eventsFile, evidenceDir, sealedDir, sha256, digest, inside, fileHash, insideExternal,
+  appendEvent, readEvents, verifyEvents, git, gitHead, workspaceFiles, treeHash, readInside, readJson, writeJson, writeAtomic,
 } from './store.js';
 import { controlUnsupported, controlName, canaryVariant, expectedVariant } from './control.js';
-import { detect, parseDiff, untrackedDiff, collectTestLiterals, summarize, atLeast } from './detect.js';
+import { isExamplesFile, parseExamples, runExamples } from './examples.js';
+import { groupFindings } from './findings.js';
+import { listedHoldout, resolveHoldoutDir } from './holdout.js';
+import { detect, parseDiff, untrackedDiff, collectTestValues, summarize, atLeast } from './detect.js';
 import { findChangedProductionLines, generateMutants, runMutations } from './mutate.js';
-import { collectRisks, approvalPayload, signApproval } from './sign.js';
+import { collectRisks, approvalPayload, isEncryptedKey, isTouchKey, readPrivateKey, signWith } from './sign.js';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const toolVersion = (() => {
@@ -29,13 +32,6 @@ function identity(options) {
   return value;
 }
 
-export function resolveHoldoutDir(root, explicit) {
-  const value = explicit || process.env.AIGILE_PROOF_HOLDOUT_DIR;
-  if (!value) return null;
-  const directory = path.resolve(root, value);
-  insist(fs.existsSync(directory) && fs.statSync(directory).isDirectory(), `Holdout directory does not exist: ${directory}`);
-  return directory;
-}
 function holdoutInsideWorkspace(root, directory) {
   const base = fs.realpathSync(root);
   const real = fs.realpathSync(directory);
@@ -46,8 +42,27 @@ function holdoutHash(directory, relative) {
   return exists ? sha256(fs.readFileSync(filename)) : null;
 }
 
+const readExternal = (directory, relative) => fs.readFileSync(insideExternal(directory, relative).filename, 'utf8');
+
 // ---------------------------------------------------------------------------
 // Seal
+
+/** Keep the sealed bytes, so the gate can still judge the original when a test file is edited. */
+function keepSealed(root, criteria) {
+  const wanted = new Map(Object.values(criteria).flatMap(entry => entry.tests.map(test => [test.sha256, test.path])));
+  for (const [hash, relative] of wanted) {
+    if (fileHash(root, `${sealedDir}/${hash}`) === hash) continue;
+    const data = readInside(root, relative);
+    if (data && sha256(data) === hash) writeAtomic(inside(root, `${sealedDir}/${hash}`), data);
+  }
+  const directory = inside(root, sealedDir);
+  if (fs.existsSync(directory)) for (const name of fs.readdirSync(directory)) if (/^[0-9a-f]{64}$/.test(name) && !wanted.has(name)) fs.rmSync(path.join(directory, name), { force: true });
+}
+/** The sealed bytes of a test, trusted because they match the hash in the seal; null if not kept. */
+function sealedSource(root, hash) {
+  const data = readInside(root, `${sealedDir}/${hash}`);
+  return data && sha256(data) === hash ? data.toString('utf8') : null;
+}
 
 export function seal(root, options = {}) {
   const spec = loadSpec(root);
@@ -60,16 +75,18 @@ export function seal(root, options = {}) {
     insist(options.reseal, '--only works with --reseal');
     for (const id of only) insist(spec.criteria.some(criterion => criterion.id === id), `--only names an unknown criterion: ${id}`);
   }
-  const holdoutDir = resolveHoldoutDir(root, options.holdout);
+  const holdoutDir = resolveHoldoutDir(root, options.holdout, listedHoldout(spec));
   const criteria = {};
   for (const criterion of spec.criteria) {
     if (only && !only.has(criterion.id) && previous.criteria[criterion.id]) { criteria[criterion.id] = previous.criteria[criterion.id]; continue; }
-    insist(criterion.tests.length + criterion.holdout.length > 0, `${criterion.id} has no tests or holdout tests to seal`);
+    insist(criterion.tests.length + criterion.holdout.length > 0, `${criterion.id} has no tests or hidden tests to seal`);
     const command = commandFor(spec, criterion);
-    if (criterion.holdout.length) {
-      insist(/\{files?\}/.test(command), `${criterion.id} has holdout tests, so its command must contain {files} or {file}`);
-      insist(holdoutDir, `${criterion.id} lists holdout tests; pass --holdout <dir> or set AIGILE_PROOF_HOLDOUT_DIR`);
+    if (criterion.holdout.length) insist(holdoutDir, `${criterion.id} lists hidden examples or tests, but they are not in this project's hidden folder on this computer. If they are in your own folder, add --holdout <dir>`);
+    if (criterion.holdout.some(relative => !isExamplesFile(relative))) {
+      insist(/\{files?\}/.test(command), `${criterion.id} has hidden tests, so its command must contain {files} or {file}`);
     }
+    for (const relative of criterion.tests.filter(isExamplesFile)) if (fileHash(root, relative)) parseExamples(readInside(root, relative).toString('utf8'), relative);
+    for (const relative of criterion.holdout.filter(isExamplesFile)) if (holdoutHash(holdoutDir, relative)) parseExamples(readExternal(holdoutDir, relative), relative);
     criteria[criterion.id] = {
       digest: criterionDigest(spec, criterion),
       tests: criterion.tests.map(relative => {
@@ -79,7 +96,7 @@ export function seal(root, options = {}) {
       }),
       holdout: criterion.holdout.map(relative => {
         const hash = holdoutHash(holdoutDir, relative);
-        insist(hash, `${criterion.id}: holdout file not found in the holdout directory: ${relative}`);
+        insist(hash, `${criterion.id}: hidden test not found in its folder: ${relative}`);
         return { path: relative, sha256: hash };
       }),
     };
@@ -99,6 +116,7 @@ export function seal(root, options = {}) {
     criteria,
     reseal: options.reseal ? { reason: options.reason.trim(), previous: digest(previous), only: only ? [...only] : undefined } : undefined,
   };
+  keepSealed(root, criteria);
   writeJson(root, sealFile, record);
   const event = appendEvent(root, { type: options.reseal ? 'reseal' : 'seal', seal: digest(record), by: record.sealedBy, reason: record.reseal?.reason, criteria: Object.keys(criteria).filter(id => !only || only.has(id)) });
   return { seal: record, event };
@@ -118,7 +136,7 @@ function commandLines(template, files) {
 }
 function testEnvironment() {
   const environment = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
-  for (const key of ['NODE_TEST_CONTEXT', 'AIGILE_PROOF_HOLDOUT_DIR']) delete environment[key];
+  for (const key of ['NODE_TEST_CONTEXT', 'AIGILE_PROOF_HOLDOUT_DIR', 'AIGILE_PROOF_HOLDOUT']) delete environment[key];
   return environment;
 }
 const missingCommand = run => run.exitCode === 127 || run.exitCode === 9009;
@@ -127,13 +145,20 @@ function passesNow(root, spec, criterion, holdoutDir) {
   const command = commandFor(spec, criterion);
   const results = [];
   if (criterion.tests.length) results.push(runTests(root, command, criterion.tests, spec.timeout_seconds));
-  if (criterion.holdout.length) results.push(withHoldout(root, holdoutDir, criterion.holdout, () => runTests(root, command, criterion.holdout, spec.timeout_seconds, { hideOutput: true })));
+  if (criterion.holdout.length) results.push(runHoldout(root, holdoutDir, command, criterion.holdout, spec.timeout_seconds));
   if (results.some(result => result.runs.some(missingCommand))) return null;
   return results.every(result => result.passed);
 }
-function runTests(root, template, files, timeoutSeconds, { hideOutput = false, inspect } = {}) {
+/** Run test files with the command, and examples files with the gate's own judge. */
+function runTests(root, template, files, timeoutSeconds, { hideOutput = false, inspect, read = relative => readInside(root, relative).toString('utf8') } = {}) {
   const runs = [];
-  for (const command of commandLines(template, files)) {
+  for (const relative of files.filter(isExamplesFile)) {
+    const started = Date.now();
+    const { output, ...run } = runExamples(root, relative, read(relative), { environment: testEnvironment(), quote });
+    runs.push({ ...run, durationMs: Date.now() - started, outputSha256: sha256(output), outputTail: hideOutput ? undefined : output.slice(0, 4000) });
+  }
+  const testFiles = files.filter(relative => !isExamplesFile(relative));
+  for (const command of testFiles.length ? commandLines(template, testFiles) : []) {
     const started = Date.now();
     const result = childProcess.spawnSync(command, { cwd: root, shell: true, env: testEnvironment(), encoding: 'utf8', timeout: timeoutSeconds * 1000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
     const output = `${result.stdout || ''}${result.stderr || ''}`;
@@ -151,14 +176,19 @@ function runTests(root, template, files, timeoutSeconds, { hideOutput = false, i
   return { passed: runs.length > 0 && runs.every(run => run.exitCode === 0), runs };
 }
 
-/** Copy holdout tests to their declared paths, call `action`, then remove every trace. */
+/** Run hidden tests. Hidden examples never enter the workspace: the gate reads them where they are. */
+function runHoldout(root, holdoutDir, command, files, timeoutSeconds) {
+  return withHoldout(root, holdoutDir, files.filter(relative => !isExamplesFile(relative)), () => runTests(root, command, files, timeoutSeconds, { hideOutput: true, read: relative => readExternal(holdoutDir, relative) }));
+}
+
+/** Copy hidden tests to their declared paths, call `action`, then remove every trace. */
 function withHoldout(root, holdoutDir, files, action) {
   const created = [];
   const directories = [];
   try {
     for (const relative of files) {
       const target = inside(root, relative);
-      insist(!fs.existsSync(target), `Holdout path already exists in the workspace: ${relative}`);
+      insist(!fs.existsSync(target), `Hidden test path already exists in the workspace: ${relative}`);
       let directory = path.dirname(target);
       const missing = [];
       while (!fs.existsSync(directory)) { missing.unshift(directory); directory = path.dirname(directory); }
@@ -204,10 +234,12 @@ function controlRuns(root, template, relative, source, timeoutSeconds, run) {
   // A failure without the token means something else broke, so it proves nothing either way.
   result.canary = first.passed ? 'passed' : first.runs.some(item => item.timedOut) || !seen ? 'inconclusive' : 'failed';
   const expected = expectedVariant(relative, source);
-  if (expected) result.expected = run(expected.source, { hideOutput: true }).passed ? 'passed' : 'failed';
+  result.expected = !expected ? 'not-run' : run(expected.source, { hideOutput: true }).passed ? 'passed' : 'failed';
   result.status = result.canary === 'passed' || result.expected === 'passed' ? 'hollow' : result.canary === 'inconclusive' ? 'inconclusive' : 'verified';
   return result;
 }
+/** Whether the sealed version of an edited test can run under another name without side effects. */
+const canRunBeside = (relative, source, command) => isExamplesFile(relative) || (/\.(?:py|[cm]?[jt]sx?)$/i.test(relative) && /\{files?\}/.test(command) && !/Snapshot\s*\(/i.test(source));
 const hollowReason = control => control.canary === 'passed'
   ? `still passes with a test added that always fails, so a pass proves nothing (the code may end the run early or disable the assertions): ${control.path}`
   : `still passes with its expected values changed, so it does not check them (the code may read the answers from the test, or the assertions do not run): ${control.path}`;
@@ -227,13 +259,15 @@ function changeDiff(root, base) {
 
 export function scanChange(root, base) {
   const files = changeDiff(root, base);
-  const testLiterals = collectTestLiterals(root, workspaceFiles(root));
-  return { files: files.map(file => ({ path: file.path, status: file.status })), findings: [...detect(files, { testLiterals }), ...workflowFindings(files)] };
+  // Files where tests moved into a table, with the number of rows that were added.
+  const tables = new Map(files.filter(file => file.added.some(line => /@pytest\.mark\.parametrize\s*\(|\b(?:it|test|describe)\.each\b|\.subTest\s*\(/.test(line.text)))
+    .map(file => [file.path, file.added.filter(line => /^\s*(?:[([{]|pytest\.param\s*\().*[)\]}],?\s*$/.test(line.text)).length]));
+  return { tables, files: files.map(file => ({ path: file.path, status: file.status })), findings: [...detect(files, collectTestValues(root, workspaceFiles(root))), ...workflowFindings(files)] };
 }
 
 /**
  * GitHub takes a `pull_request` workflow from the pull request itself, so a change can
- * rewrite the job that runs this gate or add one that reads the holdout secret.
+ * rewrite the job that runs this gate or add one that reads the secret with the hidden tests.
  */
 export function workflowFindings(files) {
   const findings = [];
@@ -304,7 +338,7 @@ export function gate(root, options = {}) {
   insist(sealed, `No seal found. A test author must run \`aigile-proof seal\` before the gate can run.`);
   const failOn = options.failOn || 'high';
   insist(['high', 'medium', 'info'].includes(failOn), '--fail-on must be high, medium or info');
-  const holdoutDir = resolveHoldoutDir(root, options.holdout);
+  const holdoutDir = resolveHoldoutDir(root, options.holdout, listedHoldout(spec));
   const runner = identity(options);
   const findings = [];
   const finding = (rule, severity, message, extra = {}) => findings.push({ rule, severity, message, ...extra });
@@ -317,7 +351,7 @@ export function gate(root, options = {}) {
     finding('seal-not-logged', 'high', `${sealFile} does not match any seal recorded in the event log; it may have been edited by hand.`);
   }
   if (holdoutDir && holdoutInsideWorkspace(root, holdoutDir)) {
-    finding('holdout-in-workspace', 'medium', 'The holdout directory is inside the workspace, so an agent working here can read the holdout tests. Keep it outside the repository or only in CI.');
+    finding('holdout-in-workspace', 'medium', 'The folder with the hidden tests is inside the workspace, so an agent working here can read them. Keep it outside the repository or only in CI.');
   }
   if (spec.require_independent_author) {
     const author = sealed.sealedBy || {};
@@ -342,31 +376,45 @@ export function gate(root, options = {}) {
   const criteria = [];
   for (const criterion of spec.criteria) {
     const entry = sealed.criteria[criterion.id];
-    const result = { id: criterion.id, text: criterion.text, source: criterion.source, status: 'passed', problems: [], tests: criterion.tests, holdout: criterion.holdout.length ? { count: criterion.holdout.length } : undefined };
+    const result = { id: criterion.id, text: criterion.text, source: criterion.source, risk: criterion.risk, status: 'passed', problems: [], tests: criterion.tests, holdout: criterion.holdout.length ? { count: criterion.holdout.length } : undefined };
     criteria.push(result);
     if (!entry) { result.status = 'unsealed'; result.problems.push('Criterion is not sealed.'); continue; }
     if (entry.digest !== criterionDigest(spec, criterion)) { result.status = 'stale'; result.problems.push('Criterion text, test list, command or timeout changed after sealing.'); continue; }
+    const command = commandFor(spec, criterion);
+    const edited = new Map();
     for (const test of entry.tests) {
       const hash = fileHash(root, test.path);
-      if (hash !== test.sha256) result.problems.push(hash ? `Sealed test was modified: ${test.path}` : `Sealed test is missing: ${test.path}`);
+      if (hash === test.sha256) continue;
+      const original = hash ? sealedSource(root, test.sha256) : null;
+      // The proof is about the sealed test, so judge that one when it can run beside the edited copy.
+      if (original !== null && canRunBeside(test.path, original, command)) edited.set(test.path, original);
+      else result.problems.push(hash ? `Sealed test was modified: ${test.path}` : `Sealed test is missing: ${test.path}`);
     }
     for (const test of entry.holdout) {
       if (fileHash(root, test.path) !== null) {
-        result.problems.push(`Holdout test is visible in the workspace: ${test.path}`);
-        finding('holdout-exposed', 'high', `Holdout test ${test.path} exists in the workspace, so the implementer could read it.`, { criterion: criterion.id });
+        result.problems.push(`Hidden test is visible in the workspace: ${test.path}`);
+        finding('holdout-exposed', 'high', `Hidden test ${test.path} exists in the workspace, so the implementer could read it.`, { criterion: criterion.id });
       } else if (git(root, ['log', '--all', '--format=%H', '-1', '--', test.path], { allowFail: true })?.trim()) {
-        finding('holdout-in-history', 'high', `Holdout test ${test.path} appears in git history, so the implementer could read it.`, { criterion: criterion.id });
+        finding('holdout-in-history', 'high', `Hidden test ${test.path} appears in git history, so the implementer could read it.`, { criterion: criterion.id });
       }
-      if (holdoutDir && holdoutHash(holdoutDir, test.path) !== test.sha256) result.problems.push(`Holdout test was modified or is missing in the holdout directory: ${test.path}`);
+      if (holdoutDir && holdoutHash(holdoutDir, test.path) !== test.sha256) result.problems.push(`Hidden test was modified or is missing: ${test.path}`);
     }
     if (result.problems.length) { result.status = 'tampered'; continue; }
 
-    const command = commandFor(spec, criterion);
     if (criterion.tests.length) {
       result.visible = runTests(root, command, criterion.tests, spec.timeout_seconds);
       if (!result.visible.passed) result.status = 'failed';
-      else if (spec.control_runs) {
-        result.visible.controls = criterion.tests.map(relative => controlRuns(root, command, relative, fs.readFileSync(inside(root, relative), 'utf8'), spec.timeout_seconds, (content, runOptions) => {
+      for (const [relative, original] of result.status === 'passed' ? edited : []) {
+        const copy = controlName(relative);
+        const judged = isExamplesFile(relative)
+          ? runTests(root, command, [relative], spec.timeout_seconds, { read: () => original })
+          : withTemporaryTest(root, copy, original, () => runTests(root, command, [copy], spec.timeout_seconds));
+        (result.visible.sealed ||= []).push({ path: relative, passed: judged.passed, runs: judged.runs });
+        if (!judged.passed) { result.status = 'tampered'; result.problems.push(`Sealed test was modified, and its sealed version does not pass: ${relative}`); }
+        else finding('sealed-test-edited', 'medium', `${relative} was edited after sealing. The sealed version also passes, so the criterion holds; a person should check that the edited version is not weaker, then reseal.`, { file: relative, criterion: criterion.id });
+      }
+      if (result.status === 'passed' && spec.control_runs) {
+        result.visible.controls = criterion.tests.filter(relative => !isExamplesFile(relative)).map(relative => controlRuns(root, command, relative, edited.get(relative) ?? fs.readFileSync(inside(root, relative), 'utf8'), spec.timeout_seconds, (content, runOptions) => {
           const copy = controlName(relative);
           return withTemporaryTest(root, copy, content, () => runTests(root, command, [copy], spec.timeout_seconds, runOptions));
         }));
@@ -375,16 +423,17 @@ export function gate(root, options = {}) {
     if (criterion.holdout.length) {
       if (!holdoutDir) {
         result.holdout.ran = false;
-        if (result.status === 'passed') { result.status = 'incomplete'; result.problems.push('Holdout tests were not run (no holdout directory given).'); }
+        if (result.status === 'passed') { result.status = 'incomplete'; result.problems.push('Hidden tests were not run: they were not found on this computer. If they are in your own folder, add --holdout <dir>.'); }
       } else {
-        const run = withHoldout(root, holdoutDir, criterion.holdout, () => runTests(root, command, criterion.holdout, spec.timeout_seconds, { hideOutput: true }));
+        const run = runHoldout(root, holdoutDir, command, criterion.holdout, spec.timeout_seconds);
         Object.assign(result.holdout, { ran: true, passed: run.passed, runs: run.runs });
-        if (!run.passed) { result.status = 'failed'; result.problems.push('Holdout tests failed. Their output is not recorded, so it cannot leak the expected values.'); }
+        if (!run.passed) { result.status = 'failed'; result.problems.push('Hidden tests failed. Their output is not recorded, so it cannot leak the expected values.'); }
         else if (spec.control_runs) {
           // Same path, with the original gone: code that reads its answers from the test file gets changed answers.
-          result.holdout.controls = criterion.holdout.map(relative => {
-            const source = fs.readFileSync(insideExternal(holdoutDir, relative).filename, 'utf8');
-            return controlRuns(root, command, relative, source, spec.timeout_seconds, (content, runOptions) => withHoldout(root, holdoutDir, criterion.holdout, () => {
+          const testFiles = criterion.holdout.filter(relative => !isExamplesFile(relative));
+          result.holdout.controls = testFiles.map(relative => {
+            const source = readExternal(holdoutDir, relative);
+            return controlRuns(root, command, relative, source, spec.timeout_seconds, (content, runOptions) => withHoldout(root, holdoutDir, testFiles, () => {
               const target = inside(root, relative);
               fs.rmSync(target); // the copy may have kept a read-only mode
               fs.writeFileSync(target, content);
@@ -403,7 +452,13 @@ export function gate(root, options = {}) {
     for (const control of controls.filter(item => ['not-run', 'inconclusive'].includes(item.status))) {
       finding('control-run-missing', 'info', `No control run result for ${control.path}: ${control.reason || 'the changed copy failed for another reason'}.`, { criterion: criterion.id });
     }
-    if ((options.mutate || spec.mutate) && result.status === 'passed' && (criterion.tests.length || (holdoutDir && criterion.holdout.length))) {
+    const unchecked = controls.filter(item => item.expected === 'not-run' && item.status !== 'hollow').map(item => item.path);
+    if (unchecked.length) finding('expected-values-not-checked', 'info', `The gate found no equality check to change in ${unchecked.join(', ')}, so it did not test whether the code just agrees with everything. An examples file avoids this.`, { criterion: criterion.id });
+    if (!criterion.holdout.length && criterion.risk !== 'low') {
+      const high = criterion.risk === 'high';
+      finding('no-holdout', high ? 'high' : 'info', `${criterion.id} has no hidden tests, so code that hard-codes the visible answers can pass.${high ? ' High-risk criteria need them.' : ''}`, { criterion: criterion.id });
+    }
+    if ((options.mutate || spec.mutate || criterion.risk === 'high') && result.status === 'passed' && (criterion.tests.length || (holdoutDir && criterion.holdout.length))) {
       const changedLines = findChangedProductionLines(root, base);
       const maxMutants = Number.isInteger(options.maxMutants) ? options.maxMutants : 12;
       const mutants = generateMutants(changedLines, root, { maxMutants });
@@ -413,7 +468,7 @@ export function gate(root, options = {}) {
           if (!vis.passed) return { passed: false };
         }
         if (holdoutDir && criterion.holdout.length) {
-          const held = withHoldout(root, holdoutDir, criterion.holdout, () => runTests(root, command, criterion.holdout, spec.timeout_seconds, { hideOutput: true }));
+          const held = runHoldout(root, holdoutDir, command, criterion.holdout, spec.timeout_seconds);
           if (!held.passed) return { passed: false };
         }
         return { passed: true };
@@ -429,6 +484,25 @@ export function gate(root, options = {}) {
       }
     }
     if (entry.passedAtSeal && result.status === 'passed') finding('passed-before-change', 'info', `The tests for ${criterion.id} already passed when they were sealed, so they do not show that this change was needed.`, { criterion: criterion.id });
+  }
+
+  // Answers copied from the visible tests cannot satisfy hidden checks. Where every criterion passed
+  // some, the branches are more likely real special cases, so a reviewer decides.
+  if (criteria.length && criteria.every(item => item.holdout?.passed)) {
+    for (const item of findings) if (['hardcoded-answers', 'hardcoded-test-input', 'answer-table', 'call-counter'].includes(item.rule) && item.severity === 'high') { item.severity = 'medium'; item.message += ' The hidden checks passed, so this may be intended.'; }
+  }
+
+  // Folding repeated tests into a table lowers the count of assertions without checking less. That is
+  // a question for the reviewer where the sealed version passes as well, or, in a test file that is
+  // not sealed, where the table has a row for every assertion that went away.
+  const verifiedEdits = new Set(findings.filter(item => item.rule === 'sealed-test-edited').map(item => item.file));
+  const sealedFiles = new Set(criteria.flatMap(item => item.tests));
+  for (const item of findings) {
+    if (item.rule !== 'assertions-removed' || !scan.tables.has(item.file)) continue;
+    const covered = !sealedFiles.has(item.file) && scan.tables.get(item.file) >= item.net;
+    if (!verifiedEdits.has(item.file) && !covered) continue;
+    item.severity = 'medium';
+    item.message += ` The tests were moved into a table${covered ? '' : ' and the sealed version still passes'}. Check that no case was dropped.`;
   }
 
   const treeAfter = treeHash(root);
@@ -472,10 +546,10 @@ export function gate(root, options = {}) {
 // ---------------------------------------------------------------------------
 // Human approval
 
-export function approve(root, options = {}) {
-  insist(typeof options.by === 'string' && options.by.trim().length >= 2, 'Approval needs --by "<your name>"');
-  const detected = agentEnvironment.filter(key => process.env[key]);
-  insist(!detected.length, `This shell looks like an AI agent session (${detected.join(', ')} set). Approval must be given by a person in their own terminal.`);
+export const agentSession = () => agentEnvironment.filter(key => process.env[key]);
+
+/** The latest evidence, if it is a PASS for exactly the code that is here now. */
+export function approvable(root) {
   const evidence = readJson(root, `${evidenceDir}/latest.json`);
   insist(evidence, 'No evidence yet; run `aigile-proof gate` first.');
   const evidenceDigest = digest(evidence);
@@ -486,7 +560,16 @@ export function approve(root, options = {}) {
   insist(gateEvent, 'The latest evidence does not match any gate run in the event log; rerun `aigile-proof gate`.');
   insist(evidence.decision === 'PASS', `The latest gate decision is ${evidence.decision}; only a PASS can be approved.`);
   insist(gitHead(root) === evidence.git.head && treeHash(root) === evidence.git.tree, 'The code changed after the gate ran. Rerun `aigile-proof gate`, then approve.');
-  const risks = collectRisks(evidence);
+  return { evidence, evidenceDigest, gateEvent, risks: collectRisks(evidence), highRisk: evidence.criteria.filter(item => item.risk === 'high').map(item => item.id) };
+}
+
+/** `context` comes from our own prompts only, never from the command line: how the person answered, which evidence they saw and the key they opened. */
+export function approve(root, options = {}, context = {}) {
+  insist(typeof options.by === 'string' && options.by.trim().length >= 2, 'Approval needs --by "<your name>"');
+  const detected = context.via === 'window' ? [] : agentSession();
+  insist(!detected.length, `This shell looks like an AI agent session (${detected.join(', ')} set). Run \`npx aigile-proof approve --ask\` to ask the person in a window.`);
+  const { evidence, evidenceDigest, gateEvent, risks, highRisk } = approvable(root);
+  insist(!context.shown || context.shown === evidenceDigest, 'The gate ran again while the question was open. Ask again.');
   const acknowledged = options.ackRisks === true
     ? risks
     : typeof options.ackRisks === 'string'
@@ -494,11 +577,12 @@ export function approve(root, options = {}) {
       : [];
   const unacknowledged = risks.filter(rule => !acknowledged.includes(rule));
   insist(!unacknowledged.length, `Approval blocked: evidence has risk findings (${unacknowledged.join(', ')}). Review them and rerun with --ack-risks.`);
+  insist(!highRisk.length || options.signKey, `High-risk criteria (${highRisk.join(', ')}) need a signed approval: add --sign-key <private key>. Create one with \`aigile-proof keygen\`.`);
 
   let signature;
   if (options.signKey) {
-    const keyPath = path.resolve(root, options.signKey);
-    insist(fs.existsSync(keyPath), `Signing private key not found: ${options.signKey}`);
+    const pem = context.key?.pem ?? readPrivateKey(root, options.signKey);
+    insist(context.key || !(isEncryptedKey(pem) || isTouchKey(pem)), 'This key needs your passphrase or your touch. A person must run this command in their own terminal.');
     const payload = approvalPayload({
       evidenceDigest,
       head: evidence.git.head,
@@ -507,13 +591,13 @@ export function approve(root, options = {}) {
       note: options.note ?? null,
       acknowledgedRisks: risks,
     });
-    signature = signApproval(payload, fs.readFileSync(keyPath, 'utf8'));
+    signature = signWith(payload, context.key ?? { pem });
   }
 
   const event = appendEvent(root, {
     type: 'approve',
     evidence: evidenceDigest,
-    by: { human: options.by.trim() },
+    by: { human: options.by.trim(), ...(context.via ? { via: context.via } : {}) },
     note: options.note,
     ...(risks.length ? { acknowledgedRisks: risks } : {}),
     ...(signature ? { signature } : {}),
@@ -528,15 +612,20 @@ export function approve(root, options = {}) {
 // ---------------------------------------------------------------------------
 // Report
 
+/** Criteria that passed without hidden examples: code that copies the visible answers could pass them too. */
+export const copyable = evidence => evidence.decision === 'PASS' ? evidence.criteria.filter(item => !item.holdout?.passed && item.risk !== 'low').map(item => item.id) : [];
+
 const cell = value => String(value ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const icon = { passed: 'PASS', failed: 'FAIL', incomplete: 'INCOMPLETE', tampered: 'TAMPERED', stale: 'STALE', unsealed: 'UNSEALED' };
 
 export function renderMarkdown(evidence, evidenceDigest, approvals = []) {
   const lines = [];
   lines.push(`# AIgile Proof evidence: ${evidence.decision}`, '');
+  const weak = copyable(evidence);
+  if (weak.length) lines.push(`**Weak proof:** ${weak.join(', ')} ${weak.length === 1 ? 'has' : 'have'} no hidden examples, so answers copied from the visible checks could pass too.`, '');
   if (evidence.spec.title) lines.push(`**Change:** ${evidence.spec.title}  `);
   lines.push(`**Created:** ${evidence.createdAt}  `, `**Commit:** ${evidence.git.head || 'none'} (scanned against ${evidence.git.base || 'empty tree'})  `, `**Evidence digest:** \`${evidenceDigest}\``, '');
-  lines.push('## Acceptance criteria', '', '| ID | Criterion | Result | Visible tests | Holdout tests | Mutation |', '|---|---|---|---|---|---|');
+  lines.push('## Acceptance criteria', '', '| ID | Criterion | Result | Visible tests | Hidden tests | Mutation |', '|---|---|---|---|---|---|');
   for (const result of evidence.criteria) {
     const visible = result.visible ? `${result.visible.passed ? 'passed' : 'failed'} (${result.tests.length})` : result.tests.length ? 'not run' : 'none';
     const holdout = !result.holdout ? 'none' : result.holdout.ran ? `${result.holdout.passed ? 'passed' : 'failed'} (${result.holdout.count})` : `not run (${result.holdout.count})`;
@@ -551,17 +640,21 @@ export function renderMarkdown(evidence, evidenceDigest, approvals = []) {
   lines.push('', '## Integrity findings', '');
   if (!evidence.findings.length) lines.push('None of the known test-gaming patterns were found. This does not prove that none exist.');
   else {
-    lines.push('| Severity | Rule | Where | What |', '|---|---|---|---|');
-    for (const item of evidence.findings) lines.push(`| ${item.severity} | ${item.rule} | ${cell(item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : item.criterion || '')} | ${cell(item.message)}${item.excerpt ? ` \`${cell(item.excerpt).replace(/`/g, "'")}\`` : ''} |`);
+    for (const [title, items] of groupFindings(evidence.findings)) {
+      lines.push(`### ${title}`, '', '| Severity | Rule | Where | What |', '|---|---|---|---|');
+      for (const item of items) lines.push(`| ${item.severity} | ${item.rule} | ${cell(item.file ? `${item.file}${item.line ? `:${item.line}` : ''}` : item.criterion || '')} | ${cell(item.message)}${item.excerpt ? ` \`${cell(item.excerpt).replace(/`/g, "'")}\`` : ''} |`);
+      lines.push('');
+    }
   }
-  lines.push('', `The gate fails on findings of severity **${evidence.failOn}** or higher.`, '');
+  if (!evidence.findings.length) lines.push('');
+  lines.push(`The gate fails on findings of severity **${evidence.failOn}** or higher.`, '');
   lines.push('## Provenance', '');
   const who = value => {
     const entries = Object.entries(value || {}).filter(([, item]) => item);
     return entries.length ? entries.map(([key, item]) => `${key} ${item}`).join(', ') : 'not recorded';
   };
   lines.push(`- Tests sealed ${evidence.seal.sealedAt} by ${who(evidence.seal.sealedBy)}${evidence.seal.reseal ? `; resealed because: ${evidence.seal.reseal.reason}` : ''}.`);
-  lines.push(`- Gate run by ${who({ actor: evidence.runner.actor, role: evidence.runner.role, model: evidence.runner.model })} on Node ${evidence.runner.node} (${evidence.runner.platform}); holdout directory ${evidence.runner.holdout}.`);
+  lines.push(`- Gate run by ${who({ actor: evidence.runner.actor, role: evidence.runner.role, model: evidence.runner.model })} on Node ${evidence.runner.node} (${evidence.runner.platform}); hidden tests ${evidence.runner.holdout}.`);
   lines.push(`- Spec digest \`${evidence.spec.digest.slice(0, 16)}\`, seal digest \`${evidence.seal.digest.slice(0, 16)}\`, workspace digest \`${evidence.git.tree.slice(0, 16)}\`.`);
   if (evidence.trustedBase) {
     const trusted = evidence.trustedBase;
@@ -569,8 +662,8 @@ export function renderMarkdown(evidence, evidenceDigest, approvals = []) {
   }
   lines.push(`- Event log: ${evidence.eventLog.broken ? `BROKEN at record ${evidence.eventLog.broken}` : `${evidence.eventLog.records} records, hash chain intact`}.`, '');
   lines.push('## Human approval', '');
-  if (approvals.length) for (const item of approvals) lines.push(`- Approved by ${item.by.human} at ${item.at}${item.signature ? ` (signed ed25519 \`${item.signature.fingerprint.slice(0, 16)}\`)` : ''}${item.acknowledgedRisks?.length ? ` [ack: ${item.acknowledgedRisks.join(', ')}]` : ''}${item.note ? `: ${item.note}` : ''}.`);
-  else lines.push(evidence.decision === 'PASS' ? 'Awaiting approval: a person runs `aigile-proof approve --by "<name>"`.' : 'Not approvable until the gate passes.');
+  if (approvals.length) for (const item of approvals) lines.push(`- Approved by ${item.by.human} at ${item.at}${item.signature ? ` (signed ${item.signature.algorithm.startsWith('sk-') ? 'with a hardware key' : 'ed25519'} \`${item.signature.fingerprint.slice(0, 16)}\`)` : ''}${item.acknowledgedRisks?.length ? ` [ack: ${item.acknowledgedRisks.join(', ')}]` : ''}${item.note ? `: ${item.note}` : ''}.`);
+  else lines.push(evidence.decision === 'PASS' ? 'This evidence has no human approval. A person runs `aigile-proof approve`.' : 'Not approvable until the gate passes.');
   lines.push('');
   return lines.join('\n');
 }

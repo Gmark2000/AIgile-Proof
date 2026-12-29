@@ -198,12 +198,13 @@ For any non-trivial request, follow this pattern:
 
 The tests come before the code, from a different agent than the developer. The proof gate decides whether the change passed. A worker's report does not.
 
-1. `Product Owner` writes each acceptance criterion with a stable ID in `.aigile-proof/spec.yaml`.
-2. `Test Architect & Quality Advisor` writes the tests from the criteria, with holdout tests outside the repository, and runs `npx aigile-proof seal`. The brief must not contain implementation details.
-3. `Full Stack Developer` implements until `npx aigile-proof gate` reports that the visible tests pass. Tell the developer that holdout tests exist. Never say where they are or what they check.
+1. `Product Owner` states each criterion in one sentence with concrete examples, and marks money, security, data loss and migrations as high risk.
+2. `Test Architect & Quality Advisor` runs `npx aigile-proof add` once per criterion, with visible examples, `--hidden` examples in a `--holdout` directory outside the repository, and `--risk high` where marked. Where examples do not fit, it writes test files and passes `--tests`. Then it runs `npx aigile-proof seal --holdout <dir>`. The brief must not contain implementation details.
+3. `Full Stack Developer` implements until `npx aigile-proof gate` reports that the visible tests pass. Tell the developer that hidden tests exist. Never say where they are or what they check.
 4. `Test Architect & Quality Advisor` runs `npx aigile-proof gate --holdout <dir>` and returns the decision and the evidence file.
-5. On `FAIL`, send the developer the criterion ID and the finding, not the holdout test. On `INCOMPLETE`, report that the change is not proven.
-6. On `PASS`, give the user the evidence file and ask them to run `npx aigile-proof approve --by "<name>"`. No agent may approve.
+5. On `FAIL`, send the developer the criterion ID and the finding, not the hidden test. On `INCOMPLETE`, report that the change is not proven.
+6. If you are unsure of the state, run `npx aigile-proof next --json`, or ask a worker to run it.
+7. On `PASS`, give the user the report from the gate in plain words, without being asked: what was done, what is good, what to look at. If it says "Approved automatically", tell the user and stop. Otherwise have the worker run `npx aigile-proof approve --ask --summary "<what was done>"`, which opens a window for the user. No agent may answer the window, use `approve --by`, switch on `--auto` or add a key to `.aigile-proof/approvers/`.
 
 If the gate cannot run, say so and report the change as not proven. Documentation and research need no proof sequence.
 
@@ -215,7 +216,7 @@ If the gate cannot run, say so and report the change as not proven. Documentatio
 3. Delegate to `Architect` for solution design
 4. Delegate to `Test Architect & Quality Advisor` for sealed acceptance tests, before any code
 5. Delegate to `Full Stack Developer` for implementation
-6. Delegate to `Test Architect & Quality Advisor` for the proof gate with holdout tests
+6. Delegate to `Test Architect & Quality Advisor` for the proof gate with hidden tests
 7. Synthesize outputs into a single decision and next-step plan
 
 ### Example 2: Parallel Design Track

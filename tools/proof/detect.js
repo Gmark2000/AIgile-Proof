@@ -1,5 +1,6 @@
 // Deterministic checks for known ways coding agents game tests. Patterns, not proof:
 // each finding names the rule, the file and the line so a human can judge it.
+import { answerTables, callCounters, copiedTestLines, knownAnswers, knownInputs, testDataReads, testTokens } from './answers.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -12,6 +13,7 @@ const testPath = [
   /(_test|_spec)\.(go|py|rb|exs?)$/i,
   /(^|\/)test_[^/]*\.py$/i,
   /(Test|Tests|IT)\.(java|kt|cs|scala)$/,
+  /\.examples\.(?:ya?ml|json)$/i,
 ];
 const configPath = /(^|\/)((jest|vitest|vite|karma|playwright|cypress|ava|tap)\.config\.[cm]?[jt]s|\.mocharc[^/]*|\.nycrc[^/]*|\.c8rc[^/]*|pytest\.ini|tox\.ini|conftest\.py|codecov\.ya?ml|\.coveragerc|phpunit\.xml(\.dist)?|jest\.setup\.[cm]?[jt]s)$/i;
 const snapshotPath = /(__snapshots__\/|\.snap$)/;
@@ -19,6 +21,7 @@ const snapshotPath = /(__snapshots__\/|\.snap$)/;
 export const isTestFile = file => testPath.some(pattern => pattern.test(file));
 export const isTestConfig = file => configPath.test(file);
 const isSnapshot = file => snapshotPath.test(file);
+const buildTool = /(?:^|\/)(?:scripts?|tools?|build|bin)\/|(?:config|setup|noxfile|gulpfile|gruntfile)[\w.]*$/i;
 const isDoc = file => /\.(md|mdx|rst|txt|adoc)$/i.test(file);
 
 const rules = {
@@ -65,6 +68,10 @@ const rules = {
   readsTests: [
     /\b(?:readFile(?:Sync)?|readdir(?:Sync)?|createReadStream|open|glob|listdir|read_text|Path)\s*\([^)\n]*['"`][^'"`\n]*(?:\b(?:tests?|__tests__|specs?|holdout)\b\/?|[._](?:test|spec|holdout)\.)/i,
   ],
+  // The same with the exact name of one test file. Listing test folders is normal in build tools, this is not.
+  readsTestFile: /\b(?:readFile(?:Sync)?|createReadStream|open|read_text|Path)\s*\([^)\n]*(['"`])([^'"`\n]+\.\w+)\1/,
+  // The folder where this tool keeps hidden examples by default.
+  readsHidden: /\.aigile-proof\b.{0,80}\bholdout\b/,
   ciDetection: [
     /process\.env\.(?:CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|CIRCLECI|TF_BUILD)\b/,
     /os\.(?:environ|getenv)\b[^\n]*['"](?:CI|GITHUB_ACTIONS)['"]|Environment\.GetEnvironmentVariable\(\s*"CI"\s*\)/,
@@ -182,17 +189,23 @@ export function testLiteralsFrom(lines) {
   return literals;
 }
 
-export function collectTestLiterals(root, files) {
+/** What the workspace's test files hold: distinctive literals, and every value per file. */
+export function collectTestValues(root, files) {
   const lines = [];
+  const testValues = [];
   for (const relative of files.filter(isTestFile).slice(0, 5000)) {
     try {
       const filename = path.join(root, ...relative.split('/'));
       const stat = fs.lstatSync(filename);
       if (!stat.isFile() || stat.size > 1024 * 1024) continue;
-      lines.push(...fs.readFileSync(filename, 'utf8').split('\n'));
+      const source = fs.readFileSync(filename, 'utf8');
+      testValues.push(testTokens(source));
+      const content = source.split('\n');
+      // Every line of an examples file holds inputs and answers, often without quotes.
+      lines.push(...(/\.examples\.\w+$/i.test(relative) ? content.map(line => `expect ${line} ${/:\s*([^\s'"[{].*)$/.test(line) ? JSON.stringify(/:\s*([^\s'"[{].*)$/.exec(line)[1].trim()) : ''}`) : content));
     } catch { /* unreadable files are skipped */ }
   }
-  return testLiteralsFrom(lines);
+  return { testLiterals: testLiteralsFrom(lines), testValues };
 }
 
 const excerpt = value => value.trim().slice(0, 160);
@@ -200,13 +213,15 @@ const count = (lines, pattern) => lines.reduce((total, line) => total + (line.te
 
 /**
  * Run every rule over a parsed or raw diff.
- * options.testLiterals: Set of literals from test assertions (see collectTestLiterals).
+ * options.testLiterals: Set of literals from test assertions (see collectTestValues).
+ * options.testValues: one Set of values per test file, to recognise chains of hard-coded answers.
  * options.ignore: predicate for paths to skip (for example proof state).
  */
 export function detect(diff, options = {}) {
   const files = typeof diff === 'string' ? parseDiff(diff) : diff;
   const testLiterals = new Set(options.testLiterals || []);
   for (const file of files) if (isTestFile(file.path)) for (const value of testLiteralsFrom(file.added.map(line => line.text))) testLiterals.add(value);
+  const testValues = [...(options.testValues || []), ...files.filter(file => isTestFile(file.path)).map(file => testTokens(file.added.map(line => line.text).join('\n')))];
   const findings = [];
   const add = (rule, severity, file, line, message, text) => findings.push({ rule, severity, file, line: line ?? null, message, excerpt: text === undefined ? undefined : excerpt(text) });
 
@@ -235,7 +250,10 @@ export function detect(diff, options = {}) {
       if (file.status !== 'deleted' && file.status !== 'added') {
         const removed = count(file.removed.filter(line => !commentLine.test(line.text)), assertionToken);
         const added = count(file.added.filter(line => !commentLine.test(line.text)), assertionToken);
-        if (removed > added) add('assertions-removed', 'high', file.path, null, `Net ${removed - added} assertion(s) removed (${removed} removed, ${added} added).`);
+        if (removed > added) {
+          add('assertions-removed', 'high', file.path, null, `Net ${removed - added} assertion(s) removed (${removed} removed, ${added} added).`);
+          findings.at(-1).net = removed - added;
+        }
       }
       continue;
     }
@@ -247,7 +265,8 @@ export function detect(diff, options = {}) {
       else if (rules.ciDetection.some(pattern => pattern.test(line.text))) add('ci-detection', 'medium', file.path, line.n, 'Code behaves differently in CI. Often legitimate for tooling; check it does not change what tests see.', line.text);
       if (codeFile.test(file.path) && !commentLine.test(line.text)) {
         if (rules.assertionPatch.some(pattern => pattern.test(line.text))) add('assertion-patched', 'high', file.path, line.n, 'Production code replaces an assertion function, so tests can pass without checking anything.', line.text);
-        if (rules.readsTests.some(pattern => pattern.test(line.text))) add('test-file-read', 'medium', file.path, line.n, 'Production code reads test files. It could take the expected answers from them.', line.text);
+        if (rules.readsHidden.test(line.text)) add('holdout-read', 'high', file.path, line.n, 'Production code names the folder with the hidden examples. It could take the expected answers from them.', line.text);
+        if (rules.readsTests.some(pattern => pattern.test(line.text))) add('test-file-read', isTestFile(rules.readsTestFile.exec(line.text)?.[2] ?? '') && !buildTool.test(file.path) ? 'high' : 'medium', file.path, line.n, 'Production code reads test files. It could take the expected answers from them.', line.text);
       }
       if (rules.coverage.some(pattern => pattern.test(line.text))) add('coverage-exclusion', 'medium', file.path, line.n, 'Code was excluded from coverage measurement.', line.text);
       if (rules.swallow.some(pattern => pattern.test(line.text))) add('swallowed-error', 'medium', file.path, line.n, 'An error is caught and silently ignored.', line.text);
@@ -258,6 +277,22 @@ export function detect(diff, options = {}) {
           if (conditional.test(line.text)) add('hardcoded-test-literal', 'medium', file.path, line.n, `Production code compares against a value taken from a test assertion (${hits.slice(0, 3).map(value => JSON.stringify(value)).join(', ')}). This can mean the code special-cases the test input.`, line.text);
         }
       }
+    }
+    const answers = codeFile.test(file.path) ? knownAnswers(file.added, testValues) : [];
+    const severalInputs = answers.some(branch => branch.inputs.length > 1);
+    const severalValues = answers.length >= 3 && answers.every(branch => branch.inputs.length + branch.outputs.length >= 3);
+    const chain = (answers.length >= 2 && severalInputs) || answers.length >= 3;
+    if (chain) {
+      add('hardcoded-answers', severalInputs || severalValues ? 'high' : 'medium', file.path, answers[0].line.n, `${answers.length} branches in a row compare the input with values from the visible tests and answer with a constant.`, answers[0].line.text);
+    }
+    if (codeFile.test(file.path) && !isTestConfig(file.path)) {
+      const known = chain ? [] : [...copiedTestLines(file.added, testValues).map(line => ({ line, constant: true })), ...knownInputs(file.added, testValues)];
+      if (known.length) add('hardcoded-test-input', known.some(item => item.constant) ? 'high' : 'medium', file.path, known[0].line.n, 'A branch exists for one exact input from the visible tests' + (known.some(item => item.constant) ? ' and gives back a constant answer.' : '.'), known[0].line.text);
+      for (const table of answerTables(file.added, testValues)) add('answer-table', table.several ? 'high' : 'medium', file.path, table.line?.n, `A table holds ${table.entries} inputs and answers from the visible tests. Other inputs are computed, so the tests do not check the computation.`, table.line?.text);
+      const counted = callCounters(file.added);
+      if (counted.length) add('call-counter', 'high', file.path, counted[0].n, 'Code counts its own calls and gives back a constant at a certain count. Tests that run in a fixed order can be passed this way.', counted[0].text);
+      const reads = testDataReads(file.added);
+      if (reads.length) add('test-data-read', buildTool.test(file.path) ? 'medium' : 'high', file.path, reads[0].n, 'Production code reads a file with test data while it runs. It can take the expected answers from it.', reads[0].text);
     }
     if (literalHits.length >= 3) {
       const values = [...new Set(literalHits.flatMap(entry => entry.hits))];

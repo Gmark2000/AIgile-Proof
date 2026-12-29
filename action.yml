@@ -1,5 +1,5 @@
 name: AIgile Proof gate
-description: Rerun the AIgile Proof gate in CI with sealed and holdout acceptance tests, a test-gaming scan and an evidence report.
+description: Rerun the AIgile Proof gate in CI with sealed and hidden acceptance tests, a test-gaming scan and an evidence report.
 author: Mark Gozner
 branding:
   icon: check-circle
@@ -7,11 +7,11 @@ branding:
 
 inputs:
   holdout-archive:
-    description: Packed holdout tests (output of `aigile-proof holdout pack <dir>`), normally from a secret. Unpacked outside the workspace.
+    description: Packed hidden tests (output of `aigile-proof holdout pack <dir>`), normally from a secret. Unpacked outside the workspace.
     required: false
     default: ''
   holdout-path:
-    description: A directory on the runner, outside the workspace, that already holds the holdout tests (for example a private checkout).
+    description: A directory on the runner, outside the workspace, that already holds the hidden tests (for example a private checkout).
     required: false
     default: ''
   trusted-base:
@@ -31,7 +31,7 @@ inputs:
     required: false
     default: 'false'
   allow-incomplete:
-    description: Pass the step when holdout tests could not run (for example on pull requests from forks).
+    description: Pass the step when hidden tests could not run (for example on pull requests from forks).
     required: false
     default: 'false'
   comment:
@@ -86,7 +86,7 @@ runs:
       shell: bash
       run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefix "$GITHUB_ACTION_PATH" >/dev/null
 
-    - name: Prepare holdout tests
+    - name: Prepare hidden tests
       id: holdout
       shell: bash
       env:
@@ -101,7 +101,7 @@ runs:
         elif [ -n "$HOLDOUT_PATH" ]; then
           echo "dir=$HOLDOUT_PATH" >> "$GITHUB_OUTPUT"
         else
-          echo "::notice::No holdout tests given; criteria with holdout tests will be INCOMPLETE."
+          echo "::notice::No hidden tests given; criteria with hidden tests will be INCOMPLETE."
         fi
 
     - name: Run the proof gate
@@ -139,7 +139,7 @@ runs:
           echo "The gate could not run; see the step log." >> "$GITHUB_STEP_SUMMARY"
         fi
 
-    - name: Remove holdout tests
+    - name: Remove hidden tests
       if: always() && steps.holdout.outputs.unpacked == 'true'
       shell: bash
       env:
@@ -191,7 +191,7 @@ runs:
         case "$DECISION" in
           PASS) echo "AIgile Proof gate: PASS" ;;
           INCOMPLETE)
-            if [ "$ALLOW_INCOMPLETE" = "true" ]; then echo "::warning::AIgile Proof gate: INCOMPLETE (holdout tests did not run)."
-            else echo "::error::AIgile Proof gate: INCOMPLETE. Holdout tests did not run; supply holdout-archive or holdout-path, or set allow-incomplete."; exit 1; fi ;;
+            if [ "$ALLOW_INCOMPLETE" = "true" ]; then echo "::warning::AIgile Proof gate: INCOMPLETE (hidden tests did not run)."
+            else echo "::error::AIgile Proof gate: INCOMPLETE. Hidden tests did not run; supply holdout-archive or holdout-path, or set allow-incomplete."; exit 1; fi ;;
           *) echo "::error::AIgile Proof gate: ${DECISION:-ERROR}"; exit 1 ;;
         esac

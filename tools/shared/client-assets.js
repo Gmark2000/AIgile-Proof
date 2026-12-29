@@ -285,6 +285,18 @@ export function clientSkills(root, host) {
   return entries;
 }
 
+/** How every installed AI reports finished work and asks for approval. */
+export const approvalGuide = `### Proof and approval
+
+When a change to behavior is finished:
+1. Run \`npx aigile-proof gate\`. If it does not pass, fix the code, not the checks. If no criteria exist, \`npx aigile-proof next\` says how to start.
+2. On PASS, give the user the report from the output in chat, without being asked: what was done, what is good, what to look at. Use plain words. Leave nothing out of "What to look at".
+3. If the report says "Approved automatically", say so and stop. Otherwise run \`npx aigile-proof approve --ask --summary "<what you did, in one sentence>"\`. A window opens and the user answers.
+4. If the user says no or does not answer, ask what they want changed. If no window can open, ask them to run \`npx aigile-proof approve\` in their own terminal.
+
+Never approve for the user: do not answer the window, use \`approve --by\`, or write to \`.aigile-proof/\`.
+If the user is tired of approving small changes, point to \`npx aigile-proof help approve\` (\`--auto\`): they sign the locked checks in their own terminal. Never try to switch it on, and never add a key to \`.aigile-proof/approvers/\`.`;
+
 export const codexGuidance = {
   path: 'AGENTS.md', markers: ['<!-- AIGILE_PROOF:CODEX:START -->', '<!-- AIGILE_PROOF:CODEX:END -->'],
   content: `<!-- AIGILE_PROOF:CODEX:START -->
@@ -298,6 +310,8 @@ Use native aigile-proof-* roles for delegation when available; report unavailabl
 Native /goal belongs to Codex: bare displays, objective text sets; edit, pause, resume, clear are controls.
 The skill does not set persistent goal state. CLI baseline: 0.153.4; IDE command parity is unverified.
 Respect project instructions, user edits, sandbox and approvals. Never change trust automatically.
+
+${approvalGuide}
 <!-- AIGILE_PROOF:CODEX:END -->`
 };
 
@@ -314,6 +328,8 @@ This repository uses the AIgile Proof for agile, AI-assisted delivery.
 - Honor \`elicit=true\` steps and human checkpoints: ask instead of assuming, and never skip an approval gate.
 - Implement only approved stories; keep changes scoped to their acceptance criteria and record progress in the story's Dev Agent Record, File List and Change Log.
 - Back every completion claim with evidence: tests, lint or build output, and the files changed.
+
+${approvalGuide}
 <!-- AIGILE_PROOF:COPILOT:END -->`
 };
 

@@ -76,10 +76,10 @@ export const checkoutAction = 'actions/checkout@3d3c42e5aac5ba805825da76410c1812
 
 export function workflowTemplate(actionRef = 'Gmark2000/AIgile-Proof@v0') {
   return `# AIgile Proof: rerun the proof gate on every pull request, from a clean checkout,
-# with holdout tests the change cannot see.
+# with hidden tests the change cannot see.
 #
 # Setup:
-#   1. Pack your holdout directory:  npx aigile-proof holdout pack ../my-holdout
+#   1. Pack your hidden tests:  npx aigile-proof holdout pack
 #      and store the output as the repository secret AIGILE_PROOF_HOLDOUT.
 #   2. Merge sealed tests (.aigile-proof/) in their own pull request before the
 #      implementation, so the gate can compare against a trusted seal.
@@ -90,7 +90,7 @@ export function workflowTemplate(actionRef = 'Gmark2000/AIgile-Proof@v0') {
 #      adds the label "reseal-approved".
 #
 # Do not switch this to pull_request_target: that would run untrusted pull request
-# code with your secrets. Pull requests from forks get no secrets, so their holdout
+# code with your secrets. Pull requests from forks get no secrets, so their hidden
 # tests do not run and the gate reports INCOMPLETE.
 name: AIgile Proof
 

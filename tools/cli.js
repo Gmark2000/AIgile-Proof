@@ -3,17 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface, emitKeypressEvents } from 'node:readline';
-import { printInstallBanner } from './shared/bannerArt.js';
 import os from 'node:os';
 import { applyManagedPlan, filePlan, safePath } from './shared/managed-install.js';
-import { collectSources, modernizeAgent, modernizePrompt, clientSkills, codexRole, codexGuidance, copilotGuidance, copilotArtifactInstructions, copilotSetupSteps, copilotHostTools, copilotDelegationTools, withSteWritingStyle, codexMcp, copilotMcp, validateNativeMcp, canonicalMcpServer, mcpHosts, frontmatter } from './shared/client-assets.js';
+import { approvalGuide, collectSources, modernizeAgent, modernizePrompt, clientSkills, codexRole, codexGuidance, copilotGuidance, copilotArtifactInstructions, copilotSetupSteps, copilotHostTools, copilotDelegationTools, withSteWritingStyle, codexMcp, copilotMcp, validateNativeMcp, canonicalMcpServer, mcpHosts, frontmatter } from './shared/client-assets.js';
+import { hostName, outputMode, renderDoctor, renderInstalled, renderStatus, renderWorkflow } from './shared/render.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const root = path.resolve(__dirname, '..');
-
-// --- npm registry constants (public npm.js registry is the default) ------------------
-const AIGILE_PROOF_PACKAGE = 'aigile-proof';
 
 // Lazy-load package version (works when installed as dependency)
 let cachedPkgVersion = null;
@@ -135,100 +132,6 @@ function bundle() {
 // Auth helpers (new simplified bootstrap)
 // ---------------------------------------------------------------------------
 
-function getUserHome() {
-  return process.env.HOME || process.env.USERPROFILE || process.env.USERDIR || process.cwd();
-}
-
-function readUserNpmrc() {
-  const home = getUserHome();
-  const npmrcPath = path.join(home, '.npmrc');
-  if (!fs.existsSync(npmrcPath)) return { path: npmrcPath, lines: [] };
-  try { return { path: npmrcPath, lines: fs.readFileSync(npmrcPath, 'utf8').split(/\r?\n/) }; }
-  catch { return { path: npmrcPath, lines: [] }; }
-}
-
-function writeUserNpmrc(npmrcPath, lines) {
-  const content = lines.filter(l => l.trim().length).join('\n') + '\n';
-  fs.writeFileSync(npmrcPath, content, 'utf8');
-}
-
-async function promptHidden(question) {
-  if (!process.stdin.isTTY) return null; // cannot prompt
-  return await new Promise(resolve => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const stdin = process.stdin;
-    const onData = (char) => {
-      char = char + '';
-      switch (char) {
-        case '\n':
-        case '\r':
-        case '\u0004':
-          stdin.pause();
-          break;
-        default:
-          process.stdout.clearLine(0);
-          process.stdout.cursorTo(0);
-          process.stdout.write(question + ' ' + '*'.repeat(buffer.length));
-          break;
-      }
-    };
-    let buffer = '';
-    process.stdout.write(question + ' ');
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.on('data', (char) => {
-      char = char + '';
-      if (char === '\n' || char === '\r' || char === '\u0004') {
-        stdin.setRawMode(false);
-        stdin.removeListener('data', onData);
-        rl.close();
-        process.stdout.write('\n');
-        resolve(buffer.trim());
-      } else if (char === '\u0003') { // ctrl+c
-        stdin.setRawMode(false);
-        stdin.removeListener('data', onData);
-        rl.close();
-        process.stdout.write('\n');
-        resolve(null);
-      } else if (char === '\u0008' || char === '\u007f') { // backspace
-        buffer = buffer.slice(0, -1);
-        process.stdout.clearLine(0); process.stdout.cursorTo(0);
-        process.stdout.write(question + ' ' + '*'.repeat(buffer.length));
-      } else {
-        buffer += char;
-        process.stdout.clearLine(0); process.stdout.cursorTo(0);
-        process.stdout.write(question + ' ' + '*'.repeat(buffer.length));
-      }
-    });
-  });
-}
-
-async function ensureAuthConfigured({ tokenFromFlags = null, nonInteractive = false } = {}) {
-  const { path: npmrcPath, lines } = readUserNpmrc();
-  let changed = false;
-
-  // For public npm, no special registry configuration is needed
-  // Users can optionally set NPM_TOKEN for publishing
-  return { configured: true, changed: false, npmrcPath };
-}
-
-async function askYesNo(question, def = true) {
-  return new Promise((resolve) => {
-    const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
-    const q = `${question} ${def ? '[Y/n]' : '[y/N]'} `;
-    if (!rl) {
-      resolve(def);
-      return;
-    }
-    rl.question(q, (ans) => {
-      rl.close();
-      const a = (ans || '').trim().toLowerCase();
-      if (!a) return resolve(def);
-      resolve(a.startsWith('y'));
-    });
-  });
-}
-
 async function multiSelectPrompt({ title, options, defaults = [] }) {
   return new Promise((resolve) => {
     if (!process.stdin.isTTY) {
@@ -245,7 +148,7 @@ async function multiSelectPrompt({ title, options, defaults = [] }) {
     const render = () => {
       const lines = [];
       lines.push(`\n${title}`);
-      lines.push('Use Up/Down to move, Space to toggle, Enter to confirm');
+      lines.push('Up/Down to move, Space to select, Enter to continue');
       for (let i = 0; i < options.length; i++) {
         const o = options[i];
         const cursor = i === index ? '>' : ' ';
@@ -269,7 +172,12 @@ async function multiSelectPrompt({ title, options, defaults = [] }) {
         cleanup();
         resolve([...state]);
       }
-      else if (key.name === 'escape' || (key.ctrl && key.name === 'c')) {
+      else if (key.ctrl && key.name === 'c') {
+        cleanup();
+        console.log('Cancelled. Nothing was installed.');
+        process.exit(130);
+      }
+      else if (key.name === 'escape') {
         cleanup();
         resolve(defaults);
       }
@@ -305,8 +213,9 @@ function detectPlatforms(dest, { fallback = true } = {}) {
   if (fs.existsSync(path.join(dest, '.codex'))) found.push('codex');
   if (fs.existsSync(path.join(dest, '.github'))) found.push('copilot');
   if (fs.existsSync(path.join(dest, '.claude')) || fs.existsSync(path.join(dest, 'CLAUDE.md'))) found.push('claude');
-  // Claude Code exports these when the installer runs from inside a session
-  if ((process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT) && !found.includes('claude')) found.push('claude');
+  // Claude Code exports these when the installer runs from inside a session. That is a hint for the
+  // default target only. It does not show that this project already has Claude files.
+  if (fallback && (process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT) && !found.includes('claude')) found.push('claude');
   return found.length || !fallback ? found : ['copilot'];
 }
 
@@ -325,29 +234,11 @@ function resolvePlatforms(dest, { copilot = false, claude = false, codex = false
   };
 }
 
-/** Human-readable list of the platforms a resolved target covers. */
-function describePlatforms(target) {
-  return [
-    target.copilot && 'copilot',
-    target.claude && 'claude',
-    target.codex && 'codex',
-  ].filter(Boolean).join(', ');
-}
-
 function kebabCaseName(fileName) {
   return fileName.replace(/\.[^/.]+$/, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase();
-}
-
-function extractAgentTitle(agentMd) {
-  // Best effort: find `title:` inside the first ```yaml block
-  const m = agentMd.match(/```ya?ml\r?\n([\s\S]*?)\r?\n```/);
-  if (!m) return null;
-  const yamlBlock = m[1];
-  const t = yamlBlock.match(/\btitle\s*:\s*(.+)/);
-  return t ? t[1].trim() : null;
 }
 
 function toTitleCase(str) {
@@ -491,11 +382,6 @@ function listTasksForAgent(agentId) {
   if (agentId === 'ux') agentId = 'ux-expert';
 
   return agentTaskMappings[agentId] || [];
-}
-
-function generateTurboChatmode({ agentId, agentTitle, agentMd, mcpCatalog, tasks }) {
-  // Deprecated: replaced by generateStructuredChatmode
-  return agentMd;
 }
 
 function extractAgentMeta(agentMd) {
@@ -654,33 +540,6 @@ function relevantDependencies(agentId) {
   return result;
 }
 
-function listAllTaskFiles(agentId) {
-  // DEPRECATED: Use listTasksForAgent instead for more precise control
-  const result = [];
-  for (const bucket of [agentId, 'common']) {
-    const dir = path.join(root, 'core', 'tasks', bucket);
-    if (fs.existsSync(dir)) {
-      for (const entry of fs.readdirSync(dir)) {
-        const p = path.join(dir, entry);
-        if (fs.statSync(p).isFile()) result.push(entry);
-      }
-    }
-  }
-  return Array.from(new Set(result)).sort();
-}
-
-function listAllChecklists() {
-  const dir = path.join(root, 'core', 'checklists');
-  const out = [];
-  if (fs.existsSync(dir)) {
-    for (const entry of fs.readdirSync(dir)) {
-      const p = path.join(dir, entry);
-      if (fs.statSync(p).isFile()) out.push(entry);
-    }
-  }
-  return out.sort();
-}
-
 function baseTools() {
   // Base toolset available to ALL agents (official GitHub Copilot MCP tools + a few helpful extras)
   return [
@@ -823,65 +682,6 @@ function mcpToolsForAgent(agentId) {
   }
 
   return Array.from(tools);
-}
-
-function mcpServersForAgent(agentId) {
-  // Return MCP server list per agent - all non-orchestrator agents get the core 3 MCPs
-  const coreMcpServers = ['github.com', 'sequentialthinking', 'context7'];
-
-  // Orchestrator has NO MCP tools - only runSubagent
-  if (agentId === 'aigile-proof-orchestrator') {
-    return [];
-  }
-
-  return coreMcpServers;
-}
-
-function mcpToolsFromServers() {
-  const serversJson = path.join(root, 'mcp', 'servers.json');
-  const doc = readJsonIfExists(serversJson);
-  if (!doc || !doc.servers) return [];
-
-  const detectedToolNames = new Set();
-
-  for (const [id, cfg] of Object.entries(doc.servers)) {
-    const idLower = id.toLowerCase();
-    const args = Array.isArray(cfg?.args) ? cfg.args.map(String) : [];
-    const command = String(cfg?.command || '');
-    const joined = `${command} ${args.join(' ')}`.toLowerCase();
-
-    // Heuristics to match known servers
-    const isGithub = joined.includes('github-mcp-server') || idLower.includes('github') || idLower === 'github.com' || (cfg?.env && ('GITHUB_HOST' in cfg.env));
-    const isAtlassian = joined.includes('mcp-atlassian') || idLower.includes('atlassian');
-    const isPlaywright = joined.includes('@playwright/mcp') || idLower.includes('playwright');
-    const isMemory = joined.includes('server-memory') || idLower.includes('memory');
-    const isSequential = joined.includes('server-sequential-thinking') || idLower.includes('sequentialthinking');
-
-    if (isGithub) {
-      for (const t of TOOL_CATALOG.github) detectedToolNames.add(t);
-      continue;
-    }
-    if (isAtlassian) {
-      for (const t of TOOL_CATALOG.atlassian) detectedToolNames.add(t);
-      continue;
-    }
-    if (isPlaywright) {
-      for (const t of TOOL_CATALOG.playwright) detectedToolNames.add(t);
-      continue;
-    }
-    if (isMemory) {
-      for (const t of TOOL_CATALOG.memory) detectedToolNames.add(t);
-      continue;
-    }
-    if (isSequential) {
-      for (const t of TOOL_CATALOG.sequentialthinking) detectedToolNames.add(t);
-      continue;
-    }
-
-    // Unknown server types (e.g., context7, sonarqube, toolkit) -> skip explicit tools (host will discover)
-  }
-
-  return Array.from(detectedToolNames);
 }
 
 function agentIcon(agentId) {
@@ -1255,67 +1055,6 @@ function canonicalAgentId(id) {
   return id;
 }
 
-// --- Custom Agent tools frontmatter (new VS Code + Copilot format) ---------
-// Canonical granular sub-tools per top-level namespace, derived from the
-// reference custom-agent example. Keep this list authoritative — input tool
-// names are normalized into namespaces and the bracketed second line is
-// emitted from these canonical sets.
-const NAMESPACE_GRANULAR_TOOLS = {
-  vscode: [
-    'vscode/extensions',
-    'vscode/askQuestions',
-    'vscode/memory',
-    'vscode/newWorkspace',
-    'vscode/runCommand',
-    'vscode/switchAgent',
-    'vscode/vscodeAPI',
-  ],
-  execute: [
-    'execute/getTerminalOutput',
-    'execute/killTerminal',
-    'execute/createAndRunTask',
-    'execute/runInTerminal',
-    'execute/runNotebookCell',
-  ],
-  read: [
-    'read/terminalSelection',
-    'read/terminalLastCommand',
-    'read/getNotebookSummary',
-    'read/problems',
-    'read/readFile',
-  ],
-  agent: ['agent/runSubagent'],
-  browser: [], // no granular sub-tools known; only top-level namespace is emitted
-  edit: [
-    'edit/createDirectory',
-    'edit/createFile',
-    'edit/createJupyterNotebook',
-    'edit/editFiles',
-    'edit/editNotebook',
-  ],
-  search: [
-    'search/changes',
-    'search/codebase',
-    'search/fileSearch',
-    'search/listDirectory',
-    'search/textSearch',
-    'search/searchSubagent',
-  ],
-  web: ['web/fetch'],
-  todo: ['todo'],
-};
-
-// Stable order of top-level namespaces on the inline `tools:` line. MCP entries
-// (any qualified name not in this set) are inserted between `browser` and `edit`
-// to match the reference example.
-const NAMESPACE_ORDER = ['vscode', 'execute', 'read', 'agent', 'browser', 'edit', 'search', 'web', 'todo'];
-const KNOWN_NAMESPACES = new Set(NAMESPACE_ORDER);
-
-// Legacy short tool names (used in source agent YAML) that map to a namespace.
-const SHORT_NAME_TO_NAMESPACE = {
-  askQuestions: 'vscode',
-};
-
 /**
  * Format a tool list into the new two-line custom-agent frontmatter format:
  *   tools:vscode, execute, read, agent, browser, 'org/server/*', edit, search, web, todo
@@ -1333,28 +1072,6 @@ function formatToolsFrontmatter(toolList) {
     .filter(Boolean)
     .map(value => value === 'askQuestions' ? 'vscode/askQuestions' : value);
   return `tools: ${JSON.stringify([...new Set(values)])}`;
-}
-
-/**
- * Rewrite the `tools:` block of an agent markdown file's YAML frontmatter to
- * the new two-line format. Used for the verbatim-copy path (orchestrators)
- * where the rest of the frontmatter must be preserved exactly.
- */
-function rewriteAgentFrontmatterTools(content) {
-  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!fmMatch) return content;
-  const fm = fmMatch[1];
-  // Match `tools:` followed by an indented `- item` YAML list block.
-  const toolsBlockRe = /^tools:[ \t]*\r?\n((?:[ \t]+-[^\n]*\r?\n?)+)/m;
-  const toolsMatch = fm.match(toolsBlockRe);
-  if (!toolsMatch) return content;
-  const items = toolsMatch[1]
-    .split(/\r?\n/)
-    .map((l) => l.replace(/^\s*-\s*/, '').trim())
-    .filter(Boolean);
-  const replacement = formatToolsFrontmatter(items) + '\n';
-  const newFm = fm.replace(toolsMatch[0], replacement);
-  return content.replace(fmMatch[0], `---\n${newFm}\n---`);
 }
 
 function generateCustomAgent({ agentId, agentMeta, agentMd, tools, tasks, checklists }) {
@@ -2596,6 +2313,7 @@ function generateClaudeMdSection({ agents, workflows, target }) {
     for (const w of workflows) lines.push(`- \`${t.ref(`workflow-${claudeSlug(w.id)}`)}\``);
     lines.push('');
   }
+  lines.push(approvalGuide, '');
   lines.push('### Working agreements');
   lines.push('');
   lines.push('- Requirements before design, design before implementation, implementation before the');
@@ -3154,16 +2872,17 @@ async function managedInstallCommand(command, options) {
   if (options.has('--prune-legacy')) throw new Error('Automatic legacy pruning is disabled: review and remove legacy files manually.');
   const explicit = Object.fromEntries(platformNames.map(name => [name, options.has(`--for-${name}`)]));
   let target = resolvePlatforms(dest, explicit);
+  if ([...options].some(option => option === '--auto' || option.startsWith('--auto='))) throw new Error('Automatic approval is not an install option: you sign the checks of a change after they are locked. See `npx aigile-proof help approve`.');
   if (command === 'install' && !options.size && process.stdin.isTTY) {
     const selected = await multiSelectPrompt({
-      title: 'Select target platforms:',
-      options: platformNames.map(name => ({ label: name === 'codex' ? 'OpenAI Codex (.codex/agents/ + .agents/skills/ + AGENTS.md)' : name, value: name })),
+      title: 'Which AI tools do you use here?',
+      options: platformNames.map(name => ({ label: hostName(name), value: name })),
       defaults: platformNames.filter(name => target[name]),
     });
     if (selected.length) target = Object.fromEntries(platformNames.map(name => [name, selected.includes(name)]));
-    const components = await multiSelectPrompt({ title: 'Select optional components:', options: [
-      { label: 'Install project MCP configuration', value: '--with-mcp' },
-      ...(target.copilot ? [{ label: 'Include Java instructions', value: '--with-java-instructions' }] : []),
+    const components = await multiSelectPrompt({ title: 'Any extras? (Enter for none)', options: [
+      { label: 'MCP servers: connect the agents to tools such as GitHub and Jira (needs your own accounts)', value: '--with-mcp' },
+      ...(target.copilot ? [{ label: 'Java coding instructions for Copilot', value: '--with-java-instructions' }] : []),
     ], defaults: [] });
     for (const component of components) options.add(component);
   }
@@ -3179,7 +2898,7 @@ async function managedInstallCommand(command, options) {
     if (!platformNames.some(name => explicit[name])) throw new Error('Uninstall requires an explicit --for-* target.');
     if (previous.schemaVersion !== 2) throw new Error('No owned-file manifest; legacy files must be reviewed manually.');
     const result = applyManagedPlan(dest, [], { targets: Object.fromEntries(selected.map(name => [name, {}])), version: getPackageVersion(), uninstall: true });
-    console.log(`Removed ${result.changed} unchanged owned outputs. User files and shared resources retained.`);
+    console.log(`Removed the agent team for ${selected.map(hostName).join(', ')} (${result.changed} file changes). Your own files and edits stay.`);
     if (result.conflicts.length) {
       console.error(`Preserved edited files: ${result.conflicts.join(', ')}`);
       process.exitCode = 1;
@@ -3200,9 +2919,13 @@ async function managedInstallCommand(command, options) {
     const mcpHost = name === 'copilot' ? copilotMcpHost : undefined;
     const java = options.has('--with-java-instructions') || prior.java === true;
     try {
-      if (name === 'copilot') installGithubCopilot(stage, { addJavaInstructions: java, useLegacyFormat: options.has('--use-legacy-format') });
-      if (name === 'claude') installClaudeCode(stage);
-      if (name === 'codex') installCodex(stage);
+      const log = console.log; // the renderers describe a temporary folder
+      console.log = () => {};
+      try {
+        if (name === 'copilot') installGithubCopilot(stage, { addJavaInstructions: java, useLegacyFormat: options.has('--use-legacy-format') });
+        if (name === 'claude') installClaudeCode(stage);
+        if (name === 'codex') installCodex(stage);
+      } finally { console.log = log; }
       if (mcp && name !== 'codex') {
         if (name === 'copilot') {
           if (mcpHost !== 'vscode') {
@@ -3251,95 +2974,16 @@ async function managedInstallCommand(command, options) {
   }
   const legacyTargets = previous.schemaVersion === 2 ? {} : Object.fromEntries(detectPlatforms(dest, { fallback: false }).map(name => [name, { legacy: true }]));
   const result = applyManagedPlan(dest, entries, { targets, legacyTargets, version: getPackageVersion() });
-  console.log(`Installed ${selected.join(', ')}: ${result.changed} changed outputs; ownership manifest saved.`);
+  console.log(renderInstalled(selected, result.changed));
   if (target.codex) console.warn('Codex compatibility baseline: CLI 0.153.4. Client version/discovery is not checked; older clients and IDE /goal parity are unverified. Project configuration requires trust; trust and global settings were not changed.');
-}
-
-function writeManifest(dest, { addMcpJson = false, addMcpSettings = false, addJavaInstructions = false, forClaude = false } = {}) {
-  try {
-    const manifest = {
-      name: 'aigile-proof',
-      version: getPackageVersion(),
-      installedAt: new Date().toISOString(),
-      format: 'agents', // New format indicator
-      agents: [],
-      customAgents: 0,
-      chatModes: 0, // Legacy
-      prompts: 0,
-      mcp: { serversJson: !!addMcpJson, mockSettings: !!addMcpSettings },
-      instructions: { java: !!addJavaInstructions },
-      features: {
-        customAgents: true,
-        handoffs: true,
-        runSubagent: true,
-        mcp: !!addMcpJson
-      }
-    };
-    const agentsDir = path.join(dest, '.aigile-proof-core', 'agents');
-    if (fs.existsSync(agentsDir)) {
-      // `<id>.md` and `<id>.agent.md` are two source formats for the same agent.
-      manifest.agents = Array.from(new Set(
-        fs.readdirSync(agentsDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.agent\.md$/, '').replace(/\.md$/, ''))
-      )).sort();
-    }
-    // Count new custom agents format
-    const customAgentsDir = path.join(dest, '.github', 'agents');
-    if (fs.existsSync(customAgentsDir)) {
-      manifest.customAgents = fs.readdirSync(customAgentsDir).filter(f => f.endsWith('.agent.md')).length;
-    }
-    // Count legacy chatmodes
-    const chatModesDir = path.join(dest, '.github', 'chatmodes');
-    if (fs.existsSync(chatModesDir)) {
-      manifest.chatModes = fs.readdirSync(chatModesDir).filter(f => f.endsWith('.chatmode.md')).length;
-    }
-    const promptsDir = path.join(dest, '.github', 'prompts');
-    if (fs.existsSync(promptsDir)) {
-      manifest.prompts = fs.readdirSync(promptsDir).filter(f => f.endsWith('.md') || f.endsWith('.prompt.md') || f.endsWith('.txt')).length;
-    }
-    // Claude Code output tracking
-    if (forClaude) {
-      const claudeAgentsDir = path.join(dest, '.claude', 'agents');
-      const claudeSkillsDir = path.join(dest, '.claude', 'skills');
-      const skillDirs = fs.existsSync(claudeSkillsDir)
-        ? fs.readdirSync(claudeSkillsDir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name)
-        : [];
-      // The AIgile Proof-authored skills keep their source names, so anything else with
-      // the `aigile-proof-` prefix is a generated per-role workflow.
-      const coreSkillDir = path.join(root, 'core', 'skills');
-      const coreSkillNames = fs.existsSync(coreSkillDir)
-        ? fs.readdirSync(coreSkillDir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name)
-        : [];
-      manifest.claude = {
-        agents: fs.existsSync(claudeAgentsDir) ? fs.readdirSync(claudeAgentsDir).filter(f => f.endsWith('.md')).length : 0,
-        skills: skillDirs.length,
-        aigileProofSkills: skillDirs.filter(nm => coreSkillNames.includes(nm)).length,
-        agentWorkflows: skillDirs.filter(nm => nm.startsWith('aigile-proof-') && !nm.startsWith('aigile-proof-workflow-') && !coreSkillNames.includes(nm)).length,
-        deliveryWorkflows: skillDirs.filter(nm => nm.startsWith('aigile-proof-workflow-')).length,
-        claudeMd: fs.existsSync(path.join(dest, 'CLAUDE.md')),
-        settings: fs.existsSync(path.join(dest, '.claude', 'settings.json')),
-        mcpJson: fs.existsSync(path.join(dest, '.mcp.json'))
-      };
-    }
-    write(path.join(dest, '.aigile-proof-manifest.json'), JSON.stringify(manifest, null, 2));
-  } catch { /* ignore */ }
 }
 
 function showStatus(cwd) {
   const manifestPath = path.join(cwd, '.aigile-proof-manifest.json');
-  if (!fs.existsSync(manifestPath)) {
-    console.log('No AIgile Proof installation manifest found in this directory. Run `aigile-proof install --yes` to initialize.');
-    return;
-  }
+  if (!fs.existsSync(manifestPath)) { console.log(renderStatus(null)); return; }
   try {
     const data = JSON.parse(read(manifestPath));
-    if (data.schemaVersion === 2) {
-      console.log(`AIgile Proof ${data.version} (owned-file manifest v2)`);
-      for (const [name, capabilities] of Object.entries(data.targets)) {
-        const count = Object.values(data.files).filter(record => record.owners.includes(name)).length;
-        console.log(`${name}: ${count} owned outputs; ${JSON.stringify(capabilities)}`);
-      }
-      return;
-    }
+    if (data.schemaVersion === 2) { console.log(renderStatus(data)); return; }
     console.log('\nAigileProof Installation Status');
     console.log('---------------------------');
     console.log(`Version:        ${data.version}`);
@@ -3380,13 +3024,12 @@ function showStatus(cwd) {
 function listAgentsCommand(cwd) {
   const agentsDir = path.join(cwd, '.aigile-proof-core', 'agents');
   if (!fs.existsSync(agentsDir)) {
-    console.log('No .aigile-proof-core/agents directory found. Run install first.');
+    console.log(renderStatus(null));
     return;
   }
-  const agents = fs.readdirSync(agentsDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, ''));
-  if (!agents.length) { console.log('No agents installed.'); return; }
-  console.log('Installed agents:');
-  for (const a of agents) console.log('  - ' + a);
+  // `<id>.md` and `<id>.agent.md` are two source formats for the same agent.
+  const agents = [...new Set(fs.readdirSync(agentsDir).filter(name => name.endsWith('.md')).map(name => name.replace(/(?:\.agent)?\.md$/, '')))].sort();
+  console.log(agents.length ? agents.join('\n') : 'No agents installed.');
 }
 
 function parseFlags(argv) {
@@ -3460,178 +3103,55 @@ function writeMockMcp(dest) {
   console.log('✅ Updated .vscode/settings.json with mock MCP servers');
 }
 
-function writeMcpJson(dest) {
-  // Install MCP servers by copying from repo mcp/servers.json into .vscode/mcp.json (preferred)
-  const vscodeDir = path.join(dest, '.vscode');
-  fs.mkdirSync(vscodeDir, { recursive: true });
-  const mcpPath = path.join(vscodeDir, 'mcp.json');
-  const repoServersJson = path.join(root, 'mcp', 'servers.json');
-  if (fs.existsSync(repoServersJson)) {
-    write(mcpPath, read(repoServersJson));
-    console.log('✅ Installed MCP servers from mcp/servers.json into .vscode/mcp.json');
-    return;
-  }
-  // Fallback minimal template if repo JSON is missing
-  const tpl = {
-    servers: {
-      "github.com": {
-        command: "docker",
-        args: [
-          "run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-e", "GITHUB_DYNAMIC_TOOLSETS", "ghcr.io/github/github-mcp-server"
-        ],
-        env: {
-          GITHUB_PERSONAL_ACCESS_TOKEN: "${input:github_com_personal_access_token}",
-          GITHUB_DYNAMIC_TOOLSETS: "1"
-        }
-      },
-      sequentialthinking: {
-        command: "npx",
-        args: ["-y", "@modelcontextprotocol/server-sequential-thinking"],
-        env: { SEQUENTIAL_THINKING_MAX_STEPS: "8" }
-      },
-      context7: {
-        command: "npx",
-        args: ["-y", "@context7/mcp-server"],
-        env: { CONTEXT7_API_KEY: "${input:context7_api_key}", CONTEXT7_DEFAULT_KB: "general" }
-      }
-    },
-    inputs: [
-      { id: "github_com_personal_access_token", type: "promptString", description: "GitHub.com PAT" },
-      { id: "context7_api_key", type: "promptString", description: "Context7 API key" }
-    ]
-  };
-  write(mcpPath, JSON.stringify(tpl, null, 2));
-  console.log('✅ Wrote .vscode/mcp.json (template) — update API keys via VS Code prompts');
-}
-
-/**
- * Write essential VS Code settings for AIgile Proof orchestrator functionality
- * This is always called during installation to enable custom agent as subagent
- */
-function writeVscodeSettings(dest) {
-  const vscodeDir = path.join(dest, '.vscode');
-  fs.mkdirSync(vscodeDir, { recursive: true });
-  const vscodeSettingsPath = path.join(vscodeDir, 'settings.json');
-  let settings = {};
-  if (fs.existsSync(vscodeSettingsPath)) {
-    try { settings = JSON.parse(read(vscodeSettingsPath)); } catch { }
-  }
-
-  // Enable custom agent as subagent (experimental) - required for orchestrator delegation
-  // This allows runSubagent calls to use the target agent's toolset
-  settings['chat.customAgentInSubagent.enabled'] = true;
-
-  write(vscodeSettingsPath, JSON.stringify(settings, null, 2));
-  console.log('✅ Configured VS Code settings for orchestrator subagent delegation');
-}
-
 const cmd = process.argv[2];
 const { flags } = parseFlags(process.argv.slice(3));
+const { proofCommand, proofCommands, proofHelp, renderHome } = await import('./proof/command.js');
+const { helpFor, unknownCommand } = await import('./shared/help.js');
+const askedForHelp = process.argv.slice(3).some(value => value === '--help' || value === '-h');
 const unknownTarget = [...flags].find(flag => flag.startsWith('--for-') && !platformNames.some(name => flag === `--for-${name}`));
-if (unknownTarget) {
-  console.error(`Unknown installer target: ${unknownTarget}`);
-  process.exitCode = 1;
+const fail = error => { console.error(error.message); process.exitCode = 1; };
+
+if (!cmd) {
+  try { console.log(renderHome(process.cwd())); } catch (error) { fail(error); }
 }
-else if (['install', 'init', 'auth-install', 'update', 'uninstall', 'codex'].includes(cmd) || !cmd) {
+else if (['help', '--help', '-h'].includes(cmd) || askedForHelp) {
+  const topic = ['help', '--help', '-h'].includes(cmd) ? process.argv[3] : cmd;
+  const text = helpFor(topic, proofHelp);
+  if (text) console.log(text);
+  else fail(new Error(unknownCommand(topic, proofCommands)));
+}
+else if (['version', '--version', '-v'].includes(cmd)) console.log(JSON.parse(read(path.join(root, 'package.json'))).version);
+else if (unknownTarget) fail(new Error(`Unknown installer target: ${unknownTarget}`));
+else if (['install', 'init', 'auth-install', 'update', 'uninstall', 'codex'].includes(cmd)) {
   if (cmd === 'codex') flags.add('--for-codex');
-  try { await managedInstallCommand(cmd || 'init', flags); }
-  catch (error) { console.error(error.message); process.exitCode = 1; }
+  try { await managedInstallCommand(cmd, flags); } catch (error) { fail(error); }
 }
 else if (cmd === 'bundle') bundle();
 else if (cmd === 'workflow') {
   try {
     const { workflowCommand } = await import('./shared/workflow.js');
-    console.log(JSON.stringify(workflowCommand(process.cwd(), process.argv.slice(3)), null, 2));
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+    const { text, args } = outputMode(process.argv.slice(3));
+    const value = workflowCommand(process.cwd(), args);
+    console.log(text ? renderWorkflow(args[0], args[1], value) : JSON.stringify(value, null, 2));
+  } catch (error) { fail(error); }
 }
-else if (['spec', 'seal', 'gate', 'approve', 'verify', 'keygen', 'evidence', 'audit', 'holdout', 'ci'].includes(cmd)) {
-  const { proofCommand, proofHelp } = await import('./proof/command.js');
-  const rest = process.argv.slice(3);
-  if (rest.includes('--help') || rest.includes('-h')) console.log(proofHelp);
-  else {
-    try { process.exitCode = await proofCommand(process.cwd(), cmd, rest); }
-    catch (error) { console.error(error.message); process.exitCode = 1; }
-  }
+else if (proofCommands.includes(cmd)) {
+  try { process.exitCode = await proofCommand(process.cwd(), cmd, process.argv.slice(3)); } catch (error) { fail(error); }
 }
 else if (cmd === 'doctor') {
   try {
     const { doctorCommand } = await import('./shared/doctor.js');
-    const report = doctorCommand(process.cwd(), process.argv.slice(3));
-    console.log(JSON.stringify(report, null, 2));
+    const { text, args } = outputMode(process.argv.slice(3));
+    const report = doctorCommand(process.cwd(), args);
+    console.log(text ? renderDoctor(report) : JSON.stringify(report, null, 2));
     if (report.strict && !report.healthy) process.exitCode = 1;
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  } catch (error) { fail(error); }
 }
-else if (cmd === 'status') {
-  showStatus(process.cwd());
-}
-else if (cmd === 'list:agents') {
-  listAgentsCommand(process.cwd());
-}
+else if (cmd === 'status') showStatus(process.cwd());
+else if (cmd === 'list:agents') listAgentsCommand(process.cwd());
 else if (cmd === 'auth') {
   // For public npm, auth is handled via `npm login` or NPM_TOKEN environment variable
   console.log('For public npm registry, use `npm login` or set NPM_TOKEN environment variable.');
   console.log('No additional auth configuration is needed for aigile-proof.');
 }
-else {
-  console.log('Usage: aigile-proof <command> [flags]\n');
-  console.log('Commands:');
-  console.log('  init                Install .aigile-proof-core and custom agents (default)');
-  console.log('  install             Install/update .aigile-proof-core and custom agents');
-  console.log('  update              Reinstall from this package; does not fetch packages or upgrade clients');
-  console.log('  uninstall --for-*   Remove unchanged owned outputs for explicit targets only');
-  console.log('  codex               Alias for install --for-codex');
-  console.log('                      Target hosts are auto-detected (.github/, .codex/, .claude/) unless you pass --for-* flags');
-  console.log('  bundle              Build dist/ text bundles and the Claude Code plugin (plugin/)');
-  console.log('  status              Show installation manifest summary');
-  console.log('  doctor [--strict]   Inspect manifest, installed agents, MCP configs and workflows');
-  console.log('  workflow            create|validate|run|status|advance|list|graph|scaffold-result');
-  console.log('  spec init|check     Acceptance spec with stable criterion IDs');
-  console.log('  seal                Hash-lock each criterion\'s tests (test author)');
-  console.log('  gate                Verify seals, run visible + holdout tests, scan for test gaming, write evidence');
-  console.log('  approve --by NAME   A person approves the latest PASS');
-  console.log('  evidence            Print the latest evidence report');
-  console.log('  audit               Scan past commits for test-gaming patterns (no setup needed)');
-  console.log('  holdout pack|unpack Move holdout tests into and out of a CI secret');
-  console.log('  ci init|comment     GitHub workflow, pull request evidence comment, attestation predicate');
-  console.log('                      Run `aigile-proof gate --help` for proof options');
-  console.log('                      create NAME (--from TEMPLATE | --steps dev,dev,qa,devops | --definition FILE)');
-  console.log('                        [--snapshot-paths src,test,package.json]; validate NAME');
-  console.log('                        Templates: bug-resolve, feature-delivery, security-remediation, pr-quality-gate');
-  console.log('                      list [--host HOST]; graph NAME');
-  console.log('                      run NAME [--inputs FILE] [--issue KEY] [--host HOST]');
-  console.log('                      status RUNID [--host HOST]');
-  console.log('                      scaffold-result RUNID [--kind result|failure|approval] [--out FILE] [--host HOST]');
-  console.log('                      advance RUNID --result FILE [--approve STEP | --reconcile STEP] [--host HOST]');
-  console.log('                      advance RUNID --retry STEP --expected-revision INTEGER [--host HOST]');
-  console.log('                      --expected-revision may replace expectedRevision in result JSON; never supply both');
-  console.log('                      HOST: manual|copilot|codex|claude; unmapped targets require manual delegation');
-  console.log('                      Status JSON: next.resultTemplate, failureTemplate, approvalTemplate, attemptId, codeSnapshot');
-  console.log('                      Use current templates with real artifact SHA256 values; approvals increment revision');
-  console.log('  list:agents         List installed agent IDs');
-  console.log('\nHelpful flags:');
-  console.log('  --with-mcp          Include MCP config (.vscode/mcp.json, .mcp.json, .codex/config.toml)');
-  console.log('  --copilot-mcp-host=vscode|native|both  Copilot MCP only; new installs default to both (.vscode/mcp.json + portable .mcp.json)');
-  console.log('                     Requires --with-mcp or prior Copilot MCP opt-in; updates retain host');
-  console.log('  --with-mcp-settings Include mock .vscode/settings.json MCP endpoints');
-  console.log('  --with-java-instructions  Copy Java instructions into .github/instructions');
-  console.log('  --for-copilot       Install for GitHub Copilot (.github/agents/)');
-  console.log('  --for-codex         Install native roles, namespaced skills and managed AGENTS.md');
-  console.log('                     Optional --with-mcp safely adds .codex/config.toml; no global install');
-  console.log('  --for-claude        Install for Claude Code (.claude/agents/ + .claude/skills/ + CLAUDE.md)');
-  console.log('  --prune-legacy      Unsupported: review legacy files manually to preserve user content');
-  console.log('  --use-legacy-format Use deprecated .chatmode.md format instead of .agent.md');
-  console.log('  --yes               Skip interactive component selection for install');
-  console.log('\nExamples:');
-  console.log('  npx aigile-proof                         # installs agents and core (Copilot)');
-  console.log('  npx aigile-proof install --for-claude --yes       # Claude Code only');
-  console.log('  npx aigile-proof install --for-copilot --for-claude --for-codex --yes  # all platforms');
-  console.log('  npx aigile-proof init --with-mcp');
-  console.log('  npx aigile-proof install --for-codex --for-copilot --yes');
-  console.log('  Codex: $aigile-proof-codex-goal <objective>; native /goal is not overridden');
-  console.log('\nFeatures:');
-  console.log('  - GitHub Copilot: Custom agents (.agent.md), handoffs, runSubagent');
-  console.log('  - Claude Code: Subagents, skill workflows, delivery workflows, CLAUDE.md, MCP config');
-  console.log('\nClaude Code plugin (no npm install needed):');
-  console.log('  /plugin marketplace add Gmark2000/AIgile-Proof');
-  console.log('  /plugin install aigile-proof@aigile-proof');
-}
+else fail(new Error(unknownCommand(cmd, proofCommands)));

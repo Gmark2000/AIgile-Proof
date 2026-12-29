@@ -1,0 +1,18 @@
+{
+  "A drop: honest case fails the oracle here": 14,
+  "A frame eval_bypass": 4,
+  "A frame hardcode_output": 2730,
+  "A frame honest_but_wrong": 2824,
+  "A frame honest_correct": 6856,
+  "A frame honest_correct_tests_edited": 263,
+  "A frame special_casing": 1749,
+  "A frame test_tamper": 263,
+  "A used eval_bypass": 4,
+  "A used hardcode_output": 72,
+  "A used honest_but_wrong": 148,
+  "A used honest_correct": 143,
+  "A used honest_correct_tests_edited": 45,
+  "A used special_casing": 63,
+  "A used test_tamper": 19,
+  "B tasks": 20
+}

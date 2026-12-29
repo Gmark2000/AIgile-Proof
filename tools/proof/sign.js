@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { insist } from '../shared/workflow-schema.js';
+import { isTouchKey, isTouchPublicKey, signWithTouch, touchFingerprint, verifyTouch } from './touch.js';
 import {
   proofDir,
   evidenceDir,
@@ -22,6 +23,7 @@ export const approversDir = '.aigile-proof/approvers';
 
 export const riskRules = new Set([
   'resealed',
+  'sealed-test-edited',
   'resealed-in-change',
   'control-runs-off',
   'author-not-independent',
@@ -31,6 +33,7 @@ export const riskRules = new Set([
 ]);
 
 export function publicKeyFingerprint(publicKeyPem) {
+  if (isTouchPublicKey(publicKeyPem)) return touchFingerprint(publicKeyPem);
   const key = crypto.createPublicKey(publicKeyPem);
   insist(key.asymmetricKeyType === 'ed25519', `Unsupported key type: ${key.asymmetricKeyType} (expected ed25519)`);
   const der = key.export({ type: 'spki', format: 'der' });
@@ -38,7 +41,7 @@ export function publicKeyFingerprint(publicKeyPem) {
 }
 
 /** Generate an Ed25519 key pair for human sign-off. Private key is written with mode 0600. */
-export function generateKeypair({ privatePath, publicPath, force = false } = {}) {
+export function generateKeypair({ privatePath, publicPath, force = false, passphrase } = {}) {
   insist(privatePath && publicPath, 'keygen requires --out <private.pem> and --pub <public.pem>');
   const priv = path.resolve(privatePath);
   const pub = path.resolve(publicPath);
@@ -46,7 +49,7 @@ export function generateKeypair({ privatePath, publicPath, force = false } = {})
   insist(!fs.existsSync(pub) || force, `Public key already exists: ${pub} (use --force to overwrite)`);
 
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519', {
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem', ...(passphrase ? { cipher: 'aes-256-cbc', passphrase } : {}) },
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
   const fingerprint = publicKeyFingerprint(publicKey);
@@ -57,8 +60,16 @@ export function generateKeypair({ privatePath, publicPath, force = false } = {})
   if (process.platform !== 'win32') fs.chmodSync(priv, 0o600);
   writeAtomic(pub, publicKey);
 
-  return { algorithm: 'ed25519', fingerprint, privatePath: priv, publicPath: pub };
+  return { algorithm: 'ed25519', fingerprint, privatePath: priv, publicPath: pub, encrypted: Boolean(passphrase) };
 }
+
+export function readPrivateKey(root, filename) {
+  const resolved = path.resolve(root, filename);
+  insist(fs.existsSync(resolved), `Signing private key not found: ${filename}`);
+  return fs.readFileSync(resolved, 'utf8');
+}
+export { isTouchKey };
+export const isEncryptedKey = pem => /-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(pem);
 
 /** Risk finding rules in the latest evidence that a human must explicitly acknowledge. */
 export function collectRisks(evidence) {
@@ -83,8 +94,16 @@ export function approvalPayload({ evidenceDigest, head, tree, human, note = null
   };
 }
 
-export function signApproval(payload, privateKeyPem) {
-  const privateKey = crypto.createPrivateKey(privateKeyPem);
+/** Signs with an opened key: `{ pem, passphrase }`, or `{ pem, file }` when a finger or a touch unlocks it. */
+export function signWith(payload, { pem, passphrase, file, hardware }) {
+  return isTouchKey(pem) ? signWithTouch(Buffer.from(canonical(payload), 'utf8'), file, hardware) : signApproval(payload, pem, passphrase);
+}
+
+export function signApproval(payload, privateKeyPem, passphrase) {
+  insist(!/BEGIN OPENSSH PRIVATE KEY/.test(privateKeyPem), 'This is an ordinary SSH key. Use a key from `aigile-proof keygen`, or one on a security key (ssh-keygen -t ecdsa-sk).');
+  let privateKey;
+  try { privateKey = crypto.createPrivateKey(passphrase === undefined ? privateKeyPem : { key: privateKeyPem, passphrase }); }
+  catch (error) { throw new Error(isEncryptedKey(privateKeyPem) ? 'Wrong passphrase. Nothing was signed.' : `Cannot read the signing key: ${error.message}`); }
   insist(privateKey.asymmetricKeyType === 'ed25519', `Unsupported signing key type: ${privateKey.asymmetricKeyType} (expected ed25519)`);
   const publicKeyObj = crypto.createPublicKey(privateKey);
   const publicKey = publicKeyObj.export({ type: 'spki', format: 'pem' });
@@ -97,6 +116,11 @@ export function signApproval(payload, privateKeyPem) {
 export function verifyApprovalSignature(payload, signatureRecord, authorizedFingerprints = null) {
   if (!signatureRecord || typeof signatureRecord !== 'object') {
     return { valid: false, reason: 'Missing signature record' };
+  }
+  if (/^sk-/.test(signatureRecord.algorithm)) {
+    const check = verifyTouch(Buffer.from(canonical(payload), 'utf8'), signatureRecord);
+    if (check.valid && authorizedFingerprints && !authorizedFingerprints.has(check.fingerprint)) return { valid: false, reason: `Signing key ${check.fingerprint.slice(0, 16)} is not in the authorized keys set` };
+    return check;
   }
   if (signatureRecord.algorithm !== 'ed25519') {
     return { valid: false, reason: `Unsupported signature algorithm: ${signatureRecord.algorithm}` };
@@ -228,8 +252,9 @@ export function verifyProofState(root, { requireApproval = false, requireSigned 
   }
 
   const hasValidSigned = verifiedApprovals.some(entry => entry.signed);
-  if (requireSigned && !hasValidSigned) {
-    problems.push('A valid Ed25519-signed human approval bound to this evidence digest is required');
+  const highRisk = (evidence.criteria || []).some(item => item.risk === 'high');
+  if ((requireSigned || (highRisk && (requireApproval || matchingApprovals.length))) && !hasValidSigned) {
+    problems.push('A valid signed human approval bound to this evidence digest is required');
   } else if (requireApproval && !verifiedApprovals.length) {
     problems.push('Human approval bound to this evidence digest is required');
   }

@@ -237,7 +237,7 @@ test('both clients receive namespaced valid skills and exact native goal semanti
 });
 
 test('documentation distinguishes native goal enablement and published package usage', () => {
-  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const readme = fs.readFileSync(path.join(root, 'docs/installation.md'), 'utf8');
   const mcpGuide = fs.readFileSync(path.join(root, 'docs/mcp-servers.md'), 'utf8');
   assert.ok(readme.includes('`goals` feature is stable and enabled by default'));
   assert.ok(readme.includes('`codex --enable goals`'));
@@ -253,7 +253,7 @@ test('documentation distinguishes native goal enablement and published package u
     assert.match(document, /npx aigile-proof install --for-codex/);
     assert.doesNotMatch(document, /unpublished|not yet published|current npm release|C:\/Users\//);
   }
-  assert.ok(mcpGuide.includes('../README.md#codex-and-copilot-workflows'));
+  assert.ok(mcpGuide.includes('installation.md#codex-and-copilot-workflows'));
   for (const text of ['Copilot CLI native `/goal [OBJECTIVE]`', '`/autopilot`', '1.136.2', 'allowed-tools', 'COPILOT_HOME']) assert.ok(readme.includes(text), text);
   for (const text of ['--copilot-mcp-host=native', 'installs three native entries', 'NOT auto-approval', 'three actionable diagnostics', 'before any actual destination writes', 'uninstall --for-copilot']) assert.ok(mcpGuide.includes(text), text);
   for (const document of [readme, mcpGuide]) {
