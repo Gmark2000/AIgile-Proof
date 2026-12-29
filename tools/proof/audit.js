@@ -2,7 +2,8 @@
 // Needs no spec and no seal, so it works on any git repository.
 import { insist } from '../shared/workflow-schema.js';
 import { git, workspaceFiles, proofDir } from './store.js';
-import { detect, parseDiff, collectTestLiterals, summarize, atLeast } from './detect.js';
+import { findingGroup } from './findings.js';
+import { detect, parseDiff, collectTestValues, summarize, atLeast } from './detect.js';
 import { scanChange } from './gate.js';
 
 // Names alone are not enough ("Claude" and "Jules" are also people's names), so a name
@@ -25,7 +26,7 @@ export function agentAttribution({ author, email, body }) {
 
 export function audit(root, options = {}) {
   insist(git(root, ['rev-parse', '--is-inside-work-tree'], { allowFail: true })?.trim() === 'true', 'audit needs a git repository');
-  const testLiterals = collectTestLiterals(root, workspaceFiles(root));
+  const testData = collectTestValues(root, workspaceFiles(root));
   if (options.diff) {
     const scan = scanChange(root, options.diff);
     return report([{ sha: null, subject: `working tree compared with ${options.diff}`, agent: [], findings: scan.findings }], options);
@@ -42,7 +43,7 @@ export function audit(root, options = {}) {
     const agent = agentAttribution({ author, email, body });
     if (options.agentOnly && !agent.length) continue;
     const diff = git(root, ['show', '--format=', '--unified=0', '--no-color', '--no-ext-diff', '-M', sha, '--', '.', `:(exclude)${proofDir}`]);
-    commits.push({ sha, author, date, subject, agent, findings: detect(parseDiff(diff), { testLiterals }) });
+    commits.push({ sha, author, date, subject, agent, findings: detect(parseDiff(diff), testData) });
   }
   return report(commits, options);
 }
@@ -66,8 +67,8 @@ export function renderAudit(result) {
   const { bySeverity, byRule } = result.summary;
   lines.push(`Findings: ${bySeverity.high} high, ${bySeverity.medium} medium, ${bySeverity.info} info.`, '');
   if (Object.keys(byRule).length) {
-    lines.push('| Rule | Count |', '|---|---|');
-    for (const [rule, total] of Object.entries(byRule).sort((a, b) => b[1] - a[1])) lines.push(`| ${rule} | ${total} |`);
+    lines.push('| What it may mean | Rule | Count |', '|---|---|---|');
+    for (const [rule, total] of Object.entries(byRule).sort((a, b) => b[1] - a[1])) lines.push(`| ${findingGroup(rule)} | ${rule} | ${total} |`);
     lines.push('');
   }
   for (const commit of result.commits.filter(item => item.findings.length)) {

@@ -47,7 +47,7 @@ The catalog's Context7 entry passes a credential in arguments and is deliberatel
 
 Codex may disable project configuration in untrusted workspaces. Review trust through Codex itself; AIgile Proof never changes trust or global configuration. Compatibility baseline: Codex CLI 0.153.4; runtime access is environment-dependent.
 
-Native `/goal` enablement is separate from MCP installation: see [Codex and Copilot workflows](../README.md#codex-and-copilot-workflows) for the verified CLI launch override and portable workflow fallback. The installer does not enable native goals or experimental features.
+Native `/goal` enablement is separate from MCP installation: see [Codex and Copilot workflows](installation.md#codex-and-copilot-workflows) for the verified CLI launch override and portable workflow fallback. The installer does not enable native goals or experimental features.
 
 References: [Codex configuration](https://developers.openai.com/codex/config-reference/), [released CLI source](https://github.com/openai/codex/tree/rust-v0.153.4), [native goal dispatch](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/tui/src/chatwidget/slash_dispatch.rs).
 

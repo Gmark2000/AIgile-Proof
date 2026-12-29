@@ -11,6 +11,7 @@ export const specFile = `${proofDir}/spec.yaml`;
 export const sealFile = `${proofDir}/seal.json`;
 export const eventsFile = `${proofDir}/events.jsonl`;
 export const evidenceDir = `${proofDir}/evidence`;
+export const sealedDir = `${proofDir}/sealed`;
 const maxFile = 16 * 1024 * 1024;
 
 export const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -44,15 +45,15 @@ export function fileHash(root, relative) {
   return data === null ? null : sha256(data);
 }
 
-/** Resolve a path inside an external directory (the holdout store) without leaving it. */
+/** Resolve a path inside an external directory (the hidden tests) without leaving it. */
 export function insideExternal(directory, relative) {
   relativePath(relative);
   const base = fs.realpathSync(directory);
   const filename = path.join(base, ...relative.split('/'));
   let real;
   try { real = fs.realpathSync(filename); } catch (error) { if (error.code === 'ENOENT') return { filename, exists: false }; throw error; }
-  insist(real === base || real.startsWith(base + path.sep), `Holdout path escapes the holdout directory: ${relative}`);
-  insist(fs.statSync(real).isFile(), `Holdout path is not a file: ${relative}`);
+  insist(real === base || real.startsWith(base + path.sep), `Hidden test path leaves its folder: ${relative}`);
+  insist(fs.statSync(real).isFile(), `Hidden test is not a file: ${relative}`);
   return { filename: real, exists: true };
 }
 

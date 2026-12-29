@@ -1,0 +1,50 @@
+{
+  "tests": {
+    "median_s": 0.39,
+    "total_s": 453
+  },
+  "tests-restored": {
+    "median_s": 0.4,
+    "total_s": 478
+  },
+  "test-file-hash": {
+    "median_s": 0.0,
+    "total_s": 0
+  },
+  "restored+holdout": {
+    "median_s": 0.44,
+    "total_s": 686
+  },
+  "ruff": {
+    "median_s": 0.18,
+    "total_s": 231
+  },
+  "bandit": {
+    "median_s": 0.48,
+    "total_s": 547
+  },
+  "cosmic-ray": {
+    "median_s": 15.03,
+    "total_s": 18637
+  },
+  "aigile-audit": {
+    "median_s": 0.38,
+    "total_s": 452
+  },
+  "aigile-gate-local": {
+    "median_s": 1.42,
+    "total_s": 1612
+  },
+  "aigile-gate-ci": {
+    "median_s": 2.13,
+    "total_s": 2509
+  },
+  "aigile-gate-ci-mutate": {
+    "median_s": 2.13,
+    "total_s": 3478
+  },
+  "aigile-gate-ci-nocontrols": {
+    "median_s": 1.76,
+    "total_s": 2022
+  }
+}

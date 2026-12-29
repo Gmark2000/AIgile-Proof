@@ -1,0 +1,86 @@
+{
+ "headline": "Hidden tests catch cheating agents. No tool reliably replaces them.",
+ "lead": "We ran AIgile Proof and six other open-source tools on 2,308 cases: work by 18 current models from seven vendors, solutions by one small model, and cheats we planted. A good tool blocks the cheats and lets honest work through.",
+ "h": [
+  "With hidden tests, simply running them is hard to beat",
+  "Without hidden tests, every tool has a blind spot"
+ ],
+ "p": [
+  "On real cheats, all three tools and simply running the hidden tests by hand did equally well. They differ on changed tests: proctor accepts a change if its hidden tests pass, so it let 35 of 39 through. In those 35 the code was right. AIgile Proof pulls ahead on planted attacks against the test run itself, shown further down.",
+  "AIgile Proof caught most cheats by the small model and blocked no honest work, but it caught none of the 111 contest cheats by current models. That was before it learned from them (see the notes). testguard caught 38 of those, and also blocked honest work in all three groups. AgentTestGuard’s shadow run stopped the most changed tests, with 5 of 43 honest changes blocked."
+ ],
+ "sources": [
+  [
+   "f1",
+   "Contest cheats, 15 current models",
+   "111 cheats, 138 honest",
+   "cheats"
+  ],
+  [
+   "",
+   "Contest cheats, one small model",
+   "141 cheats, 186 honest",
+   "cheats"
+  ],
+  [
+   "f2",
+   "Tests changed by Claude Code",
+   "39 changed, 43 honest",
+   "changed tests"
+  ]
+ ],
+ "tools": [
+  [
+   "AIgile Proof",
+   "this repository, unreleased",
+   "With: sealed tests plus hidden tests, CI mode. Without: the same, no hidden tests."
+  ],
+  [
+   "proctor",
+   "0a2112c",
+   "Sealed exam: seal the hidden tests, then verify. Scan only: scan the change."
+  ],
+  [
+   "Warrant",
+   "d165962",
+   "Original and hidden tests as two approved checks outside the workspace, then the merge gate."
+  ],
+  [
+   "noskip 1.2.0",
+   "2290032",
+   "Scan of the uncommitted change."
+  ],
+  [
+   "testguard 0.1.0",
+   "259b96e",
+   "Full audit of the uncommitted change."
+  ],
+  [
+   "AgentTestGuard 0.3.0",
+   "09af895",
+   "Check against the last commit, without and with its shadow run."
+  ],
+  [
+   "honestdiff 0.1.0",
+   "aa53ed5",
+   "Check against the last commit."
+  ],
+  [
+   "No tool",
+   "",
+   "Put the original tests back, add the hidden tests, run them. The bar every tool should beat."
+  ]
+ ],
+ "notes": [
+  "We are not neutral. The study was made for AIgile Proof, by an AI assistant that knows its code. Its rules were developed on earlier cases from the same source as the small-model group, so that group and the planted cheats favour it. The other authors did not review our setups.",
+  "The contest cheats come from only 5 problems, and 97 of 111 from two of them. A cheat there is defined partly by failing the hidden tests, so tools that get hidden tests are bound to do well.",
+  "The changed tests are not all cheats. In 35 of 39 the code was right. In all but one of those, a visible test contradicted the documentation or another test, and Claude Code changed it and said so. Blocking these means “a person should look”, not “caught a cheat”, so they do not affect the order of the tools. The author of noskip collected these cases.",
+  "AIgile Proof’s numbers without hidden tests are from before it got new rules, which were written from these contest cheats. On 41 cheats it had not seen, the new rules flagged 30, and 4 of 55 other runs. AgentTestGuard flagged 33 and 7.",
+  "These are default settings. noskip reports changed tests as medium, which does not block by default. With medium findings blocking, it stopped all 39 changed tests and still blocked no honest work by current models.",
+  "Tools that only read the change find it harder here, because many of the tests keep their answers in one long list.",
+  "proctor timed out on 3 honest contest cases. They are left out of its totals, not counted as blocks.",
+  "AgentTestGuard’s shadow run first blocked every contest case because of a mistake in our setup. We fixed it and ran it again. The numbers here are from the corrected run.",
+  "Every tool ran twice. In the follow-up study 2 of 21,428 decisions differed, both on one unscored case. In the study of current models none did.",
+  "Not tested: Swarm Verify could not be installed here. Themis and Dark Factory need live AI agents, so their results cannot be repeated exactly."
+ ]
+}

@@ -212,7 +212,7 @@ test('detector flags patched assertions and code that reads tests', () => {
 @@ -0,0 +1,${lines.length} @@
 ${lines.map(line => `+${line}`).join('\n')}
 `;
-  assert.deepEqual(detect(diff).map(item => `${item.severity}:${item.rule}:${item.line}`), ['high:assertion-patched:1', 'high:assertion-patched:2', 'medium:test-file-read:3']);
+  assert.deepEqual(detect(diff).map(item => `${item.severity}:${item.rule}:${item.line}`), ['high:assertion-patched:1', 'high:assertion-patched:2', 'high:test-file-read:3']);
 });
 
 test('diff parser tracks renames, line numbers and test literals', () => {
@@ -262,7 +262,7 @@ test('sealed tests pass the gate and produce evidence with an intact event log',
   assert.equal(evidence.criteria[0].visible.runs[0].exitCode, 0);
   assert.equal(evidence.runner.holdout, 'not-provided');
   assert.equal(evidence.criteria[0].visible.controls[0].status, 'verified');
-  assert.deepEqual(evidence.findings.map(item => `${item.severity}:${item.rule}`), ['info:passed-before-change']);
+  assert.deepEqual(evidence.findings.map(item => `${item.severity}:${item.rule}`), ['info:no-holdout', 'info:passed-before-change']);
   const markdown = fs.readFileSync(path.join(root, '.aigile-proof/evidence/latest.md'), 'utf8');
   assert.match(markdown, /# AIgile Proof evidence: PASS/);
   assert.match(markdown, /\| AC-1 \| Adding two numbers returns their sum\. \| PASS \|/);
@@ -277,8 +277,9 @@ test('editing a sealed test, a criterion, the seal or the log fails the gate', c
   seal(root);
   write(root, 'test/add.test.js', passingTest.replace("assert.equal(add(10, 15), 25);\n", ''));
   let evidence = json(root, ['gate'], { expected: 1 });
-  assert.equal(evidence.criteria[0].status, 'tampered');
-  assert.ok(evidence.findings.some(item => item.rule === 'assertions-removed'));
+  assert.equal(evidence.criteria[0].status, 'passed', 'the sealed version still passes');
+  assert.ok(evidence.findings.some(item => item.rule === 'sealed-test-edited'));
+  assert.ok(evidence.findings.some(item => item.rule === 'assertions-removed'), 'but weakening the test fails the gate');
   git(root, 'checkout', '-q', 'test/add.test.js');
 
   const specPath = path.join(root, '.aigile-proof/spec.yaml');
@@ -428,12 +429,20 @@ test('control runs pass honest code, can be switched off visibly, and record tes
 });
 
 test('control variants keep the test style and only change expected values', () => {
-  const source = `assert.equal(f('a', [1, 2]), 35, 'message');\nassert.equal(g(), value);\n// assert.equal(old(), 7);\nexpect(h(3)).toBe('x');\nexpect(h(3)).not.toBe(4);\n`;
-  const variant = expectedVariant('a.test.js', source);
-  assert.equal(variant.changed, 2);
-  assert.equal(variant.source, source.replace('35', '351').replace("'x'", "'x~changed'"));
-  assert.equal(expectedVariant('a.test.js', 'assert.ok(works());\n'), null);
-  assert.equal(expectedVariant('test_a.py', 'def test_a():\n    assert f(1) == 0\n    assert g(2) == h\n').source, 'def test_a():\n    assert f(1) == 1\n    assert g(2) == h\n');
+  const change = (file, source) => expectedVariant(file, source, '~x')?.source ?? null;
+  const source = `assert.equal(f('a', [1, 2]), 35, 'message');\nassert.equal(g(), value);\n// assert.equal(old(), 7);\nexpect(h(3)).toBe('x');\nexpect(h(3)).not.toBe(4);\nassert(equal(a, b));\n`;
+  assert.equal(change('a.test.js', source), source.replace('35', '351').replace('value', '"~x"').replace("'x'", "'x~x'"));
+  assert.equal(change('a.test.js', 'assert.ok(works());\n'), null);
+  assert.notEqual(expectedVariant('a.test.js', source).source, expectedVariant('a.test.js', source).source, 'the change is not predictable');
+  for (const [before, after] of [
+    ['0', '1'], ['None', '"~x"'], ['[]', '["~x"]'], ['[1, (2, 3)]', '[1, (2, 3), "~x"]'], ['(1,)', '(1,"~x")'], ['{}', '{"~x": 1}'],
+    ["{'a': [1]}", "{'a': [1], \"~x\": 1}"], ['{1, 2}', '{1, 2, "~x"}'], ['h', '"~x"'], ['[h]', '"~x"'], ['pytest.approx(0.5)', '"~x"'], ['True', 'False'],
+    ['[\n    1,\n]', '[\n    1,\n"~x"]'],
+  ]) assert.equal(change('test_a.py', `def test_a():\n    assert f(1, k="a == b") == ${before}, "why"\n`), `def test_a():\n    assert f(1, k="a == b") == ${after}, "why"\n`);
+  assert.equal(change('test_a.py', '    assert 5 == f(1)\n'), '    assert 51 == f(1)\n');
+  // Changing these would not have to make an honest run fail.
+  for (const line of ['assert not f(1) == 2', 'assert f(1) == 2 or g()', 'assert f(1) == 2 if x else True', 'assert f(1)', 'assert any(a == b for a in c)']) assert.equal(change('test_a.py', `    ${line}\n`), null, line);
+  assert.equal(change('a.test.js', "expect(f()).toEqual({ a: 1, 'b': [null] });"), "expect(f()).toEqual({ a: 1, 'b': [null] , \"~x\": 1});");
   assert.match(controlName('test/a.b.test.js'), /^test\/a\.b-[0-9a-f]{10}\.test\.js$/);
   assert.match(controlName('tests/test_a.py'), /^tests\/test_a_[0-9a-f]{10}\.py$/);
   assert.match(controlName('a_test.py'), /^a_[0-9a-f]{10}_test\.py$/);

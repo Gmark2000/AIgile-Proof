@@ -12,7 +12,7 @@ workflow:
   sequence:
     - id: spec-seal
       agent: qa
-      instructions: Author or import acceptance criteria into .aigile-proof/spec.yaml, write pre-code visible and holdout tests, and run `aigile-proof seal --role qa`.
+      instructions: Author or import acceptance criteria into .aigile-proof/spec.yaml, write pre-code visible and hidden tests, and run `aigile-proof seal --role qa`.
       requires: ['input:feature']
       creates: [seal-record]
       capabilities: [requirements-structuring, test-authoring]
@@ -33,7 +33,7 @@ workflow:
       writesCode: true
     - id: proof-gate
       agent: qa
-      instructions: Independently run `aigile-proof gate` (with holdouts, control runs, and optional --mutate). This step cannot advance unless the live proof state on disk is PASS and matches the current working tree.
+      instructions: Independently run `aigile-proof gate` (with hidden tests, control runs, and optional --mutate). This step cannot advance unless the live proof state on disk is PASS and matches the current working tree.
       requires: [seal-record, change-summary]
       creates: [proof-report]
       capabilities: [independent-review, authorized-local-tests]

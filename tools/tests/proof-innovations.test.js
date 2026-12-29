@@ -344,12 +344,12 @@ criteria:
   }));
   status = JSON.parse(run(root, ['workflow', 'advance', runId, '--result', 'evidence/r3.json']).stdout);
   assert.equal(status.next.step, 'publish');
-  assert.ok(status.blockers.some(b => /Ed25519-signed human approval/.test(b)), 'Step 4 publish must require Ed25519-signed human approval');
+  assert.ok(status.blockers.some(b => /signed human approval/.test(b)), 'Step 4 publish must require Ed25519-signed human approval');
 
   // Adversarial check 2: Unsigned human approval is NOT enough for requireSignedProof: true
   run(root, ['approve', '--by', 'Mark Gozner']);
   status = JSON.parse(run(root, ['workflow', 'status', runId]).stdout);
-  assert.ok(status.blockers.some(b => /Ed25519-signed human approval/.test(b)));
+  assert.ok(status.blockers.some(b => /signed human approval/.test(b)));
 
   // Real Ed25519-signed human approval unblocks Step 4!
   run(root, ['approve', '--by', 'Mark Gozner', '--sign-key', privKey, '--note', 'LGTM']);

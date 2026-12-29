@@ -38,7 +38,7 @@ function advance(root, run, payload, options = []) {
 
 test('CLI help exposes required revision host snapshot and complete custom two-writer flow', context => {
   const root = fixture(context);
-  const help = command(root, ['--help'], 0, true);
+  const help = command(root, ['help', 'workflow'], 0, true);
   for (const option of ['--expected-revision', '--snapshot-paths', '--host', '--approve', '--reconcile', 'resultTemplate', 'approvalTemplate']) assert.ok(help.includes(option), option);
   fs.rmdirSync(path.join(root, 'src'));
   command(root, ['workflow', 'create', 'missing', '--steps', 'dev,dev,qa,devops']);

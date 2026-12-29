@@ -5,14 +5,12 @@
 // values from the test file. Each of those makes a run pass whatever the tests say. So the
 // gate runs a changed copy of the file that an honest run must fail:
 //   canary:   the same tests plus one test that always fails
-//   expected: the same tests with every recognisable expected value changed
+//   expected: the same tests with the expected side of each equality check changed
 // A control run that still passes means the first pass proves nothing.
 import crypto from 'node:crypto';
 
 const javascript = /\.[cm]?[jt]sx?$/i;
 const python = /\.py$/i;
-const literal = String.raw`(?:-?\d+(?:\.\d+)?|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|true|false|True|False)`;
-const wholeLiteral = new RegExp(`^${literal}$`);
 // A command that selects tests by name would leave the canary out, and so would `.only`.
 const nameFilter = /(?:^|\s)(?:-t|-k|-g|-f|--grep|--fgrep|--testNamePattern|--test-name-pattern|--test-skip-pattern)(?=[\s=]|$)/;
 const focused = /\b(?:test|it|describe|context|suite)\.only\s*\(/;
@@ -62,21 +60,22 @@ function assertionProbes(source) {
  * throws, the extra test passes instead, so the run passes and the gate notices.
  */
 export function canaryVariant(relative, source) {
-  const token = `aigile-proof-canary-${crypto.randomBytes(8).toString('hex')}`;
+  // No fixed words here: code under test could look for them and behave during control runs.
+  const token = `t${crypto.randomBytes(10).toString('hex')}`;
   if (python.test(relative)) {
     const methods = [...new Set([...source.matchAll(/\bself\.(assert(?:Equal|True|False|Is|In))\(/g)].map(match => match[1]))];
     const calls = { assertEqual: '(1, 2)', assertTrue: '(False)', assertFalse: '(True)', assertIs: '(1, 2)', assertIn: '(1, [2])' };
     const id = token.slice(-12);
     const usesUnittest = /\bunittest\b/.test(source);
     const body = [
-      '', '', `def _aigile_canary_${id}(case=None):`, '    silent = []',
+      '', '', `def _check_${id}(case=None):`, '    silent = []',
       ...methods.flatMap(method => ['    if case is not None:', '        try:', `            case.${method}${calls[method]}`, `            silent.append("${method}")`, '        except AssertionError:', '            pass']),
       '    if not silent:', `        raise AssertionError("${token}")`, '', '',
       ...(usesUnittest
-        ? ['import unittest as _aigile_unittest', `class TestZzCanary${id}(_aigile_unittest.TestCase):`, `    def test_zz_canary_${id}(self):`, `        _aigile_canary_${id}(self)`]
+        ? [`import unittest as _unittest_${id}`, `class TestZz${id}(_unittest_${id}.TestCase):`, `    def test_zz_${id}(self):`, `        _check_${id}(self)`]
         : /^\s*(?:async\s+)?def\s+test/m.test(source)
-          ? [`def test_zz_canary_${id}():`, `    _aigile_canary_${id}()`]
-          : [`_aigile_canary_${id}()`]),
+          ? [`def test_zz_${id}():`, `    _check_${id}()`]
+          : [`_check_${id}()`]),
       '',
     ].join('\n');
     // Put it before a `unittest.main()` guard, which would otherwise end the run first.
@@ -90,11 +89,102 @@ export function canaryVariant(relative, source) {
   return { token, source: `${source}\n;\n${extra}\n` };
 }
 
-function changed(value) {
-  if (/^true$/i.test(value)) return value === 'true' ? 'false' : 'False';
-  if (/^false$/i.test(value)) return value === 'false' ? 'true' : 'True';
-  if (/^['"]/.test(value)) return `${value.slice(0, -1)}~changed${value[0]}`;
-  return `${value}1`.replace(/^(-?)0(\d)/, '$1$2');
+const names = new Set(['True', 'False', 'None', 'true', 'false', 'null', 'undefined', 'NaN', 'Infinity']);
+const pairs = { '[': ']', '(': ')', '{': '}' };
+const skipSpace = (source, index) => { while (/\s/.test(source[index] ?? '')) index++; return index; };
+
+/** Index just after the string that starts at `index`, or -1 when it does not end. */
+function stringEnd(source, index) {
+  const quote = source[index];
+  if (quote !== '`' && source.startsWith(quote.repeat(3), index)) {
+    const close = source.indexOf(quote.repeat(3), index + 3);
+    return close < 0 ? -1 : close + 3;
+  }
+  for (let at = index + 1; at < source.length; at++) {
+    if (source[at] === '\\') at++;
+    else if (source[at] === quote) return at + 1;
+    else if (source[at] === '\n' && quote !== '`') return -1;
+  }
+  return -1;
+}
+
+/** Parse one literal made only of constants. Returns its end and shape, or null for anything else. */
+function literalAt(source, index) {
+  const first = source[index];
+  if (first === "'" || first === '"') {
+    const end = stringEnd(source, index);
+    return end < 0 || source.startsWith(first.repeat(3), index) ? null : { end, kind: 'scalar' };
+  }
+  const word = /^(?:-?(?:\d[\d_]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|-?[A-Za-z]+)(?![\w.])/.exec(source.slice(index, index + 400));
+  if (word) return /\d/.test(word[0]) || names.has(word[0].replace(/^-/, '')) ? { end: index + word[0].length, kind: 'scalar' } : null;
+  const close = pairs[first];
+  if (!close) return null;
+  let at = skipSpace(source, index + 1);
+  let items = 0;
+  let commas = 0;
+  let keyed = false;
+  while (source[at] !== close) {
+    if (first === '{') {
+      const key = /^[A-Za-z_$][\w$]*(?=\s*:)/.exec(source.slice(at, at + 200));
+      const item = key ? { end: at + key[0].length } : literalAt(source, at);
+      if (!item) return null;
+      at = skipSpace(source, item.end);
+      if (source[at] === ':') {
+        keyed = true;
+        const value = literalAt(source, skipSpace(source, at + 1));
+        if (!value) return null;
+        at = value.end;
+      } else if (keyed || key) return null;
+    } else {
+      const item = literalAt(source, at);
+      if (!item) return null;
+      at = item.end;
+    }
+    items++;
+    at = skipSpace(source, at);
+    if (source[at] === ',') { commas++; at = skipSpace(source, at + 1); }
+    else if (source[at] !== close) return null;
+  }
+  return { end: at + 1, kind: first, items, open: commas === items, keyed, tuple: first !== '(' || commas > 0 || items === 0 };
+}
+
+/** The same literal with a different value of the same type, so the test still runs as before. */
+function changedLiteral(text, shape, salt, isPython) {
+  if (shape.kind === 'scalar') {
+    if (/^true$/i.test(text)) return text === 'true' ? 'false' : 'False';
+    if (/^false$/i.test(text)) return text === 'false' ? 'true' : 'True';
+    if (/^['"]/.test(text)) return `${text.slice(0, -1)}${salt}${text[0]}`;
+    if (/^-?[A-Za-z]/.test(text)) return `"${salt}"`;
+    return /[eE]/.test(text) ? `(${text} * 3 + 1)` : `${text}1`.replace(/^(-?)0(\d)/, '$1$2');
+  }
+  if (!shape.tuple) return `"${salt}"`;
+  const keyed = shape.kind === '{' && (shape.keyed || !isPython || !shape.items);
+  return `${text.slice(0, -1)}${shape.open ? '' : ', '}${keyed ? `"${salt}": 1` : `"${salt}"`}${text.slice(-1)}`;
+}
+
+/** Split a Python `assert` at its first top-level `==`; null when the outcome does not hinge on it. */
+function pythonEquality(source, start) {
+  let depth = 0;
+  let equals = -1;
+  let end = -1;
+  for (let at = start; at <= source.length; at++) {
+    const character = source[at];
+    if (character === "'" || character === '"') {
+      const close = stringEnd(source, at);
+      if (close < 0) return null;
+      at = close - 1;
+    } else if (character === '\\' && /\r?\n/.test(source.slice(at + 1, at + 3))) at++;
+    else if ('([{'.includes(character || ' ')) depth++;
+    else if (')]}'.includes(character || ' ')) depth--;
+    else if (depth === 0) {
+      const word = /\w/.test(source[at - 1] ?? '') ? null : /^(?:or|not|if|lambda|and)\b/.exec(source.slice(at, at + 7))?.[0];
+      if (word && word !== 'and') return null;
+      if (end < 0 && (character === undefined || character === '\n' || character === '#' || character === ',' || character === ';' || (word && equals >= 0))) end = at;
+      if (character === undefined || '\n#,;'.includes(character)) break;
+      if (equals < 0 && character === '=' && source[at + 1] === '=') { equals = at++; }
+    }
+  }
+  return equals < 0 || end < 0 ? null : { left: [start, equals], right: [equals + 2, end] };
 }
 
 /** Top-level arguments of the call whose opening bracket is at `open`, with their offsets. */
@@ -102,7 +192,7 @@ function callArguments(source, open) {
   const items = [];
   let depth = 0;
   let start = open + 1;
-  for (let index = open; index < source.length && index < open + 4000; index++) {
+  for (let index = open; index < source.length && index < open + 20000; index++) {
     const character = source[index];
     if (character === "'" || character === '"' || character === '`') {
       const quote = character;
@@ -120,34 +210,47 @@ function callArguments(source, open) {
   return null;
 }
 
-/** The file with each literal expected value changed, or null when none is recognised. */
-export function expectedVariant(relative, source) {
+/**
+ * The file with the expected side of each equality check changed, or null when no check is
+ * recognised. A constant keeps its type and gets another value; anything else, such as a name
+ * from a table of cases, is replaced by a string that no honest result equals.
+ */
+export function expectedVariant(relative, source, salt = `~${crypto.randomBytes(6).toString('hex')}`) {
+  const isPython = python.test(relative);
   const edits = [];
-  const consider = (start, end) => {
+  const side = ([start, end]) => {
     const text = source.slice(start, end);
+    const at = start + text.length - text.trimStart().length;
     const value = text.trim();
-    if (!wholeLiteral.test(value)) return;
-    const at = start + text.indexOf(value);
-    edits.push([at, at + value.length, changed(value)]);
+    const shape = value ? literalAt(source, at) : null;
+    return { at, end: at + value.length, value, shape: shape && shape.end === at + value.length ? shape : null };
+  };
+  // `replace` allows changing an expected value that is not a constant.
+  const compare = (first, second, replace) => {
+    const [left, right] = [side(first), side(second)];
+    const target = right.shape || !left.shape ? right : left;
+    if (!target.value || (!target.shape && !replace)) return;
+    edits.push([target.at, target.end, target.shape ? changedLiteral(target.value, target.shape, salt, isPython) : `"${salt}"`]);
   };
   const commented = index => /^\s*(?:\/\/|#|\*|\/\*)/.test(source.slice(source.lastIndexOf('\n', index - 1) + 1, index + 1));
-  if (python.test(relative)) {
-    for (const match of source.matchAll(new RegExp(`^[ \\t]*assert\\b[^\\n#]*==[ \\t]*(${literal})[ \\t]*(?=\\r?$|#)`, 'gm'))) {
-      const at = match.index + match[0].lastIndexOf(match[1]);
-      edits.push([at, at + match[1].length, changed(match[1])]);
+  if (isPython) {
+    for (const match of source.matchAll(/^[ \t]*assert\b/gm)) {
+      const found = pythonEquality(source, match.index + match[0].length);
+      if (found) compare(found.left, found.right, true);
     }
     for (const match of source.matchAll(/\bself\.assertEquals?\(/g)) {
       const items = commented(match.index) ? null : callArguments(source, match.index + match[0].length - 1);
-      if (items && items.length >= 2) consider(...items[1]);
+      if (items && items.length >= 2) compare(items[0], items[1], true);
     }
   } else {
-    for (const match of source.matchAll(/(?<![\w.])(?:assert\.)?(?:strictEqual|deepStrictEqual|equal|deepEqual)\s*\(/g)) {
+    for (const match of source.matchAll(/(?<![\w.])(assert\.)?(?:strictEqual|deepStrictEqual|equal|deepEqual)\s*\(/g)) {
       const items = commented(match.index) ? null : callArguments(source, match.index + match[0].length - 1);
-      if (items && items.length >= 2) consider(...items[1]);
+      // A bare `equal(a, b)` may be a helper that returns a boolean, so change only constants there.
+      if (items && items.length >= 2) compare(items[0], items[1], Boolean(match[1]));
     }
     for (const match of source.matchAll(/\)\s*\.(?:toBe|toEqual|toStrictEqual|to\.(?:deep\.)?equal|to\.eql)\s*\(/g)) {
       const items = commented(match.index) ? null : callArguments(source, match.index + match[0].length - 1);
-      if (items && items.length === 1) consider(...items[0]);
+      if (items && items.length === 1) compare([0, 0], items[0], true);
     }
   }
   if (!edits.length) return null;

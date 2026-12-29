@@ -1,5 +1,21 @@
 # Deterministic Local Workflows
 
+A workflow is a fixed list of steps, each with one owner. The next step opens only when the current one has handed in its
+files and, where needed, a person has approved. Most changes do not need one: the [proof gate](proof.md) alone is enough.
+Use a workflow when several agents hand work to each other.
+
+```bash
+npx aigile-proof workflow list                              # templates, your workflows and runs
+npx aigile-proof workflow create my-fix --from bug-resolve  # your copy, to edit
+npx aigile-proof workflow run my-fix --issue PROJ-123       # start; prints the first step and what to run next
+npx aigile-proof workflow status RUNID                      # who does what now
+```
+
+In a terminal these commands print text that ends with the next command. Scripts and agents get JSON (`--json` or `--text`
+to choose). The rest of this page is the reference.
+
+## How it works
+
 This is a local scheduler, not an agent host. It parses strict YAML, freezes definitions and inputs, checks artifact bytes, and accepts one revision-bound transition at a time. Identical state and accepted input (including referenced file bytes) choose the same next step. Run IDs are random; LLM work, human decisions, tests and external tools are not deterministic. No command executes an agent, shell from YAML, server, Jira request, push or PR operation.
 
 `aigile-proof` below is the package CLI: install it globally with `npm install -g aigile-proof`, or define the shell function below to run it through npx. From your target workspace:
